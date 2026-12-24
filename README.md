@@ -6,7 +6,7 @@ bqr is a QR code encoder and terminal, SVG and PNG renderer for Blood, matching 
 
 Requires Blood 0.0.22.
 
-MIT; notices in LICENSE.
+MIT; ported code is credited in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 ## Install
 From an empty directory:
@@ -65,6 +65,19 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 }
 ```
 
+## Compared with fast_qr 0.15.0
+
+| | bqr |
+|---|---|
+| Encoding | 24 to 50 times faster |
+| Drawing SVG / PNG | 6 / 28 times faster |
+| Peak memory, large PNG | 4.2 MiB, fast_qr 10.9 MiB |
+| Smallest program | 160 kB, fast_qr 369 kB |
+| PNG files | 2.8 to 36 times smaller, same pixels |
+| SVG files | identical |
+
+Measured on an Intel i5-10500T; all numbers are in [docs/benchmarks.md](docs/benchmarks.md).
+
 ## Options
 | Where | Option | Default | Meaning |
 |---|---|---|---|
@@ -86,4 +99,4 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 
 ## Development
 
-Benchmarks are in [docs/benchmarks.md](docs/benchmarks.md). Layout, full API signatures, limits, errors and change rules are in [AGENTS.md](AGENTS.md).
+Layout, full API signatures, limits, errors and change rules are in [AGENTS.md](AGENTS.md).

@@ -77,6 +77,8 @@ jobs:
   # setup-blood accepts only Linux x86_64 and macOS arm64, so it would need a manual install.
   test-macos:
     name: macOS arm64
+    # Informative only, so a release does not wait for a macOS runner.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 20
     continue-on-error: true

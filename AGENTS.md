@@ -381,4 +381,4 @@ before allocating.
   the matching file under `examples/`, compared textually and run by
   `examples/example_tests.blood`. Add golden cases through `oracle`'s `corpus`
   binary and refresh checksums.
-- Keep license notices current when porting or adapting code; see `LICENSE`.
+- Keep license notices current when porting or adapting code; see `THIRD_PARTY_NOTICES`.

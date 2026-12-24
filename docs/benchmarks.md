@@ -1,36 +1,36 @@
 # bqr benchmark (against fast_qr 0.15.0)
 
-rounds=2, target=20 ms per sample; medians of per-iteration ns
+rounds=15, target=20 ms per sample; medians of per-iteration ns; Intel i5-10500T, Linux
 
 ## Speed
 
 | case | bqr ns/op | fast_qr ns/op | ratio |
 |---|---:|---:|---:|
-| v1 | 2469.3 | 58378.9 | 0.042 |
-| v3 | 2645.5 | 90408.5 | 0.029 |
-| v10 | 10018.0 | 283487.4 | 0.035 |
-| v25 | 27558.8 | 1419792.5 | 0.019 |
-| v40 | 56371.8 | 3207236.9 | 0.018 |
-| full-v40 | 71253.3 | 3130104.0 | 0.023 |
-| payload | 3028.0 | 105347.4 | 0.029 |
-| numeric | 13952.1 | 711439.7 | 0.020 |
-| alphanumeric | 28853.5 | 1111993.8 | 0.026 |
-| render-svg-square-v3 | 9100.5 | 53550.4 | 0.170 |
-| render-png-v3 | 14314.2 | 438407.9 | 0.033 |
-| render-pixmap-v3 | 7847.9 | 350554.5 | 0.022 |
+| v1 | 1580.2 | 37967.7 | 0.042 |
+| v3 | 2009.1 | 68291.9 | 0.029 |
+| v10 | 6279.5 | 236458.3 | 0.027 |
+| v25 | 20775.7 | 918513.5 | 0.023 |
+| v40 | 43285.8 | 2149254.9 | 0.020 |
+| full-v40 | 42283.8 | 1924559.9 | 0.022 |
+| payload | 1949.0 | 55547.8 | 0.035 |
+| numeric | 12233.4 | 413649.0 | 0.030 |
+| alphanumeric | 17551.9 | 640669.6 | 0.027 |
+| render-svg-square-v3 | 6180.1 | 36840.0 | 0.168 |
+| render-png-v3 | 9433.9 | 262075.5 | 0.036 |
+| render-pixmap-v3 | 6277.4 | 275996.5 | 0.023 |
 
 ## Peak memory
 
 | case | bqr MiB | fast_qr MiB |
 |---|---:|---:|
-| full-v40 | 3.7 | 4.6 |
-| render-png-v40 | 4.5 | 10.9 |
+| full-v40 | 3.3 | 4.7 |
+| render-png-v40 | 4.2 | 10.9 |
 
 ## Binary size (stripped minimal encode program)
 
 | program | bytes |
 |---|---:|
-| bqr | 159928 |
+| bqr | 159544 |
 | fast_qr | 369312 |
 
 ## PNG size
