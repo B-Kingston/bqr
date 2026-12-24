@@ -1,0 +1,247 @@
+namespace bqr
+
+/// Error correction level: how much of the symbol can be lost and still read.
+@derive(Copy, Eq, Ord, Show)
+pub enum Ecl {
+    /// About 7%.
+    L
+    /// About 15%.
+    M
+    /// About 25%. The default, as in `fast_qr`.
+    Q
+    /// About 30%.
+    H
+}
+
+/// How the input bytes are packed.
+@derive(Copy, Eq, Ord, Show)
+pub enum Mode {
+    /// `0-9`
+    Numeric
+    /// `0-9`, `A-Z`, space and `$%*+-./:`
+    Alphanumeric
+    /// Any bytes.
+    Byte
+}
+
+/// Mask pattern, in the order of the standard's pattern numbers 0 to 7.
+@derive(Copy, Eq, Ord, Show)
+pub enum Mask {
+    Checkerboard
+    HorizontalLines
+    VerticalLines
+    DiagonalLines
+    LargeCheckerboard
+    Fields
+    Diamonds
+    Meadow
+}
+
+/// The mask's pattern number, 0 (`Checkerboard`) to 7 (`Meadow`).
+pub fn Mask.number(m: Mask) -> u64 {
+    match m {
+        .Checkerboard => 0
+        .HorizontalLines => 1
+        .VerticalLines => 2
+        .DiagonalLines => 3
+        .LargeCheckerboard => 4
+        .Fields => 5
+        .Diamonds => 6
+        .Meadow => 7
+    }
+}
+
+/// The mask with pattern number `n`, or `None` when `n` is above 7.
+pub fn Mask.from_number(n: u64) -> Option<Mask> {
+    match n {
+        0 => .Some(.Checkerboard)
+        1 => .Some(.HorizontalLines)
+        2 => .Some(.VerticalLines)
+        3 => .Some(.DiagonalLines)
+        4 => .Some(.LargeCheckerboard)
+        5 => .Some(.Fields)
+        6 => .Some(.Diamonds)
+        7 => .Some(.Meadow)
+        _ => .None
+    }
+}
+
+/// Symbol version. Version `n` is `4n + 17` modules wide.
+@derive(Copy, Eq, Ord, Show)
+pub enum Version {
+    V01
+    V02
+    V03
+    V04
+    V05
+    V06
+    V07
+    V08
+    V09
+    V10
+    V11
+    V12
+    V13
+    V14
+    V15
+    V16
+    V17
+    V18
+    V19
+    V20
+    V21
+    V22
+    V23
+    V24
+    V25
+    V26
+    V27
+    V28
+    V29
+    V30
+    V31
+    V32
+    V33
+    V34
+    V35
+    V36
+    V37
+    V38
+    V39
+    V40
+}
+
+/// The version number, 1 to 40.
+pub fn Version.number(v: Version) -> u64 {
+    match v {
+        .V01 => 1
+        .V02 => 2
+        .V03 => 3
+        .V04 => 4
+        .V05 => 5
+        .V06 => 6
+        .V07 => 7
+        .V08 => 8
+        .V09 => 9
+        .V10 => 10
+        .V11 => 11
+        .V12 => 12
+        .V13 => 13
+        .V14 => 14
+        .V15 => 15
+        .V16 => 16
+        .V17 => 17
+        .V18 => 18
+        .V19 => 19
+        .V20 => 20
+        .V21 => 21
+        .V22 => 22
+        .V23 => 23
+        .V24 => 24
+        .V25 => 25
+        .V26 => 26
+        .V27 => 27
+        .V28 => 28
+        .V29 => 29
+        .V30 => 30
+        .V31 => 31
+        .V32 => 32
+        .V33 => 33
+        .V34 => 34
+        .V35 => 35
+        .V36 => 36
+        .V37 => 37
+        .V38 => 38
+        .V39 => 39
+        .V40 => 40
+    }
+}
+
+/// The version numbered `n` (1 to 40), or `None` outside that range.
+pub fn Version.from_number(n: u64) -> Option<Version> {
+    match n {
+        1 => .Some(.V01)
+        2 => .Some(.V02)
+        3 => .Some(.V03)
+        4 => .Some(.V04)
+        5 => .Some(.V05)
+        6 => .Some(.V06)
+        7 => .Some(.V07)
+        8 => .Some(.V08)
+        9 => .Some(.V09)
+        10 => .Some(.V10)
+        11 => .Some(.V11)
+        12 => .Some(.V12)
+        13 => .Some(.V13)
+        14 => .Some(.V14)
+        15 => .Some(.V15)
+        16 => .Some(.V16)
+        17 => .Some(.V17)
+        18 => .Some(.V18)
+        19 => .Some(.V19)
+        20 => .Some(.V20)
+        21 => .Some(.V21)
+        22 => .Some(.V22)
+        23 => .Some(.V23)
+        24 => .Some(.V24)
+        25 => .Some(.V25)
+        26 => .Some(.V26)
+        27 => .Some(.V27)
+        28 => .Some(.V28)
+        29 => .Some(.V29)
+        30 => .Some(.V30)
+        31 => .Some(.V31)
+        32 => .Some(.V32)
+        33 => .Some(.V33)
+        34 => .Some(.V34)
+        35 => .Some(.V35)
+        36 => .Some(.V36)
+        37 => .Some(.V37)
+        38 => .Some(.V38)
+        39 => .Some(.V39)
+        40 => .Some(.V40)
+        _ => .None
+    }
+}
+
+/// Why a code could not be made. The first three messages match
+/// `fast_qr::qr::QRCodeError`; `InvalidSize` is a bqr addition.
+@derive(Copy, Eq)
+pub enum Error {
+    /// The input does not fit in any version at this level.
+    EncodedData
+    /// The requested version is too small for the input.
+    SpecifiedVersion
+    /// The input has characters the requested mode cannot hold.
+    SpecifiedMode
+    /// A hand-built code asked for a size that is not 21..=177 in steps of 4.
+    InvalidSize
+}
+
+/// The message for the error. The first three match `fast_qr`; `InvalidSize`
+/// has no `fast_qr` equivalent.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .EncodedData => "Data too big to be encoded",
+        .SpecifiedVersion => "Specified version too low to contain data",
+        .SpecifiedMode => "Data cannot be encoded in the specified mode",
+        .InvalidSize => "Invalid QR code size",
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) { out.push(e.message()) }
+}
+
+/// Width of the largest symbol, version 40.
+pub const MAX_WIDTH: u64 = 177
+/// Words per matrix row: 177 modules in 64-bit words.
+pub const ROW_WORDS: u64 = 3
+/// Codewords (data and error correction) in version 40.
+pub const MAX_CODEWORDS: u64 = 3706
+
+/// Module values, one bit each and set for dark. Module `x` of row `y` is bit
+/// `x % 64` of word `y * ROW_WORDS + x / 64`. Bits past the width are zero.
+pub struct Bits {
+    pub words: [u64; 531]
+}

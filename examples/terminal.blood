@@ -1,0 +1,7 @@
+namespace app.terminal
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let code = bqr.encode(b"https://example.com/", bqr.Options.default()) catch { bqr.Error.EncodedData | bqr.Error.SpecifiedVersion | bqr.Error.SpecifiedMode | bqr.Error.InvalidSize => return 1u8 }
+    bqr.io.print(code) catch { std.sys.IoError { .. } => return 1u8 }
+    0u8
+}

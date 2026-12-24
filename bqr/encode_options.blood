@@ -1,0 +1,74 @@
+namespace bqr
+
+
+/// Per-call choices for `encode`. All are optional: no mode picks the densest
+/// that fits, no version picks the smallest that fits, no mask picks the best
+/// scoring one, and no ECL means `Ecl.Q`.
+@derive(Copy, Eq)
+pub struct Options {
+    pub ecl: Option<Ecl> = .None
+    pub mode: Option<Mode> = .None
+    pub version: Option<Version> = .None
+    pub mask: Option<Mask> = .None
+}
+
+pub fn Options.default() -> Options { Options {} }
+
+pub fn Options.with_ecl(o: Options, ecl: Ecl) -> Options {
+    Options { ecl: .Some(ecl), ..o }
+}
+
+pub fn Options.with_mode(o: Options, mode: Mode) -> Options {
+    Options { mode: .Some(mode), ..o }
+}
+
+pub fn Options.with_version(o: Options, version: Version) -> Options {
+    Options { version: .Some(version), ..o }
+}
+
+pub fn Options.with_mask(o: Options, mask: Mask) -> Options {
+    Options { mask: .Some(mask), ..o }
+}
+
+/// Makes a QR code from `input`, borrowing it for the call.
+///
+/// The order of errors is `fast_qr`'s `QRCode::new`: a forced mode that cannot
+/// hold `input` is `SpecifiedMode`; otherwise data no version holds is
+/// `EncodedData`; otherwise a forced version below the needed one is
+/// `SpecifiedVersion`. A forced version at or above the needed one is used as given.
+pub fn encode(input: [u8], options: Options) -> QrCode fails { Error } {
+    let mode = match options.mode {
+        .Some(m) => {
+            if !fits_mode(input, m) {
+                fail Error.SpecifiedMode
+            }
+            m
+        }
+        .None => best_mode(input),
+    }
+    let ecl = options.ecl ?? Ecl.Q
+    let needed = match smallest_version(mode, ecl, input.len()) {
+        .Some(v) => v,
+        .None => fail Error.EncodedData,
+    }
+    let version = match options.version {
+        .Some(user) if user >= needed => user,
+        .None => needed,
+        .Some(_) => fail Error.SpecifiedVersion,
+    }
+    let size = 4 * version.number() + 17
+    let q = QrCode { bits: Bits { words: [0u64; 531] }, size, version, ecl, mask: .Checkerboard, mode }
+    // Codewords of the version and 32 bytes to spare. Clearing the larger buffer
+    // takes longer than some steps of a small code.
+    q.mask = if version <= .V10 {
+        let cw: [u8; 378] = [0u8; 378]
+        let n = codewords_into(input, mode, ecl, version, mut cw)
+        build_matrix(cw[0..n], ecl, version, options.mask, mut q.bits)
+    } else {
+        let cw: [u8; 3738] = [0u8; 3738]
+        let n = codewords_into(input, mode, ecl, version, mut cw)
+        build_matrix(cw[0..n], ecl, version, options.mask, mut q.bits)
+    }
+    q
+}
+

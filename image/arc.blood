@@ -1,0 +1,182 @@
+namespace bqr.image
+
+// Shared SVG elliptical-arc conversion (svgtypes 0.15.3 + kurbo 0.11.3
+// SvgArc::from_svg_arc + Arc::to_cubic_beziers(0.1)) used by both the circle
+// module path (M...a.5,.5 0 1,1 0,-.1) and the image background rounded rect.
+
+priv struct CirclePath {
+    cubics: [Cubic; 4]
+    n: u64
+    start: Pt
+    end: Pt
+}
+
+@derive(Copy)
+priv struct PathSeg {
+    // kind 0 = line (a -> d), kind 1 = cubic (a, b, c, d)
+    kind: u8
+    a: Pt
+    b: Pt
+    c: Pt
+    d: Pt
+}
+
+@inline
+priv fn path_line(a: Pt, d: Pt) -> PathSeg {
+    PathSeg { kind: 0u8, a, b: a, c: d, d }
+}
+
+@inline
+priv fn path_cubic(a: Pt, b: Pt, c: Pt, d: Pt) -> PathSeg {
+    PathSeg { kind: 1u8, a, b, c, d }
+}
+
+priv const TWO_PI64: f64 = 6.283185307179586f64
+priv const FRAC_PI_2_64: f64 = 1.5707963267948966f64
+
+priv fn fmod64(x: f64, y: f64) -> f64 {
+    x - std.f64.trunc(x / y) * y
+}
+
+priv fn sample_ellipse(rx: f64, ry: f64, angle: f64) -> P64 {
+    let sc: (f64, f64) = std.f64.sin_cos(angle)
+    let s: f64 = sc.0
+    let c: f64 = sc.1
+    pt64(rx * c, ry * s)
+}
+
+priv fn add64(a: P64, b: P64) -> P64 { pt64(a.x + b.x, a.y + b.y) }
+priv fn sub64(a: P64, b: P64) -> P64 { pt64(a.x - b.x, a.y - b.y) }
+priv fn scale64(k: f64, p: P64) -> P64 { pt64(k * p.x, k * p.y) }
+
+priv fn tf_user(x: f64, y: f64, factor: f32) -> Pt {
+    let ux: f32 = x.to_f32()
+    let uy: f32 = y.to_f32()
+    pt(ux * factor, uy * factor)
+}
+
+// Appends the SVG arc (from -> to, radii rx_in/ry_in, x-axis rotation, arc
+// flags) to `segs` and returns the final path point. Degenerate radii,
+// coincident endpoints, or an unbounded segment count fall back to a line.
+priv fn arc_append(
+    from_x: f64, from_y: f64, to_x: f64, to_y: f64,
+    rx_in: f64, ry_in: f64, x_rotation: f64, large_arc: bool, sweep: bool,
+    mut segs: Vec<PathSeg>,
+) -> Pt {
+    let from_pt: Pt = pt(from_x.to_f32(), from_y.to_f32())
+    let to_pt: Pt = pt(to_x.to_f32(), to_y.to_f32())
+    if std.f64.abs(rx_in) <= 1.0e-5f64 || std.f64.abs(ry_in) <= 1.0e-5f64
+        || (from_x == to_x && from_y == to_y) {
+        segs.push(path_line(from_pt, to_pt))
+        return to_pt
+    }
+    let rx0: f64 = std.f64.abs(rx_in)
+    let ry0: f64 = std.f64.abs(ry_in)
+    let xr: f64 = fmod64(x_rotation, TWO_PI64)
+    let sc: (f64, f64) = std.f64.sin_cos(xr)
+    let sin_phi: f64 = sc.0
+    let cos_phi: f64 = sc.1
+    let hd_x: f64 = (from_x - to_x) * 0.5f64
+    let hd_y: f64 = (from_y - to_y) * 0.5f64
+    let hs_x: f64 = (from_x + to_x) * 0.5f64
+    let hs_y: f64 = (from_y + to_y) * 0.5f64
+    let p_x: f64 = cos_phi * hd_x + sin_phi * hd_y
+    let p_y: f64 = -sin_phi * hd_x + cos_phi * hd_y
+    let rf: f64 = p_x * p_x / (rx0 * rx0) + p_y * p_y / (ry0 * ry0)
+    let rx: f64 = rx0
+    let ry: f64 = ry0
+    if rf > 1.0f64 {
+        let scale: f64 = std.f64.sqrt(rf)
+        rx = rx0 * scale
+        ry = ry0 * scale
+    }
+    let rxry: f64 = rx * ry
+    let rxpy: f64 = rx * p_y
+    let rypx: f64 = ry * p_x
+    let sum_sq: f64 = rxpy * rxpy + rypx * rypx
+    let sign_coe: f64 = if large_arc == sweep { -1.0f64 } else { 1.0f64 }
+    let coe: f64 = sign_coe * std.f64.sqrt(std.f64.abs((rxry * rxry - sum_sq) / sum_sq))
+    let tcx: f64 = coe * rxpy / ry
+    let tcy: f64 = -coe * rypx / rx
+    let center_x: f64 = cos_phi * tcx - sin_phi * tcy + hs_x
+    let center_y: f64 = sin_phi * tcx + cos_phi * tcy + hs_y
+    let sv_x: f64 = (p_x - tcx) / rx
+    let sv_y: f64 = (p_y - tcy) / ry
+    let ev_x: f64 = (-p_x - tcx) / rx
+    let ev_y: f64 = (-p_y - tcy) / ry
+    let start_angle: f64 = std.f64.atan2(sv_y, sv_x)
+    let sweep_angle: f64 = fmod64(std.f64.atan2(ev_y, ev_x) - start_angle, TWO_PI64)
+    if sweep_angle < 0.0f64 { sweep_angle += TWO_PI64 }
+    let sign: f64 = if sweep_angle > 0.0f64 { 1.0f64 } else if sweep_angle < 0.0f64 { -1.0f64 } else { 0.0f64 }
+    let maxr: f64 = if rx > ry { rx } else { ry }
+    let scaled_err: f64 = maxr / 0.1f64
+    let n_err0: f64 = std.f64.pow(1.1163f64 * scaled_err, 1.0f64 / 6.0f64)
+    let n_err: f64 = if n_err0 > 3.999999f64 { n_err0 } else { 3.999999f64 }
+    let n_f: f64 = std.f64.ceil(n_err * std.f64.abs(sweep_angle) * (1.0f64 / TWO_PI64))
+    if !n_f.is_finite() || n_f >= 1.0e6f64 {
+        segs.push(path_line(from_pt, to_pt))
+        return to_pt
+    }
+    let n: u64 = n_f.to_u64()
+    if n == 0u64 {
+        segs.push(path_line(from_pt, to_pt))
+        return to_pt
+    }
+    let angle_step: f64 = sweep_angle / n.to_f64()
+    let quarter: f64 = 0.25f64 * angle_step
+    let arm_len: f64 = (4.0f64 / 3.0f64) * std.f64.tan(std.f64.abs(quarter)) * sign
+    let angle0: f64 = start_angle
+    let p0: P64 = sample_ellipse(rx, ry, angle0)
+    let prev: Pt = from_pt
+    let center: P64 = pt64(center_x, center_y)
+    let i: u64 = 0u64
+    while i < n {
+        let angle1: f64 = angle0 + angle_step
+        let p1: P64 = add64(p0, scale64(arm_len, sample_ellipse(rx, ry, angle0 + FRAC_PI_2_64)))
+        let p3: P64 = sample_ellipse(rx, ry, angle1)
+        let p2: P64 = sub64(p3, scale64(arm_len, sample_ellipse(rx, ry, angle1 + FRAC_PI_2_64)))
+        let a1: P64 = add64(center, p1)
+        let a2: P64 = add64(center, p2)
+        let a3: P64 = add64(center, p3)
+        let c1: Pt = pt(a1.x.to_f32(), a1.y.to_f32())
+        let c2: Pt = pt(a2.x.to_f32(), a2.y.to_f32())
+        let c3: Pt = pt(a3.x.to_f32(), a3.y.to_f32())
+        segs.push(path_cubic(prev, c1, c2, c3))
+        prev = c3
+        angle0 = angle1
+        p0 = p3
+        i += 1u64
+    }
+    prev
+}
+
+priv fn circle_path(cx: f64, cy: f64, factor: f32) -> CirclePath {
+    let from_x: f64 = cx + 1.0f64
+    let from_y: f64 = cy + 0.5f64
+    let to_x: f64 = from_x + 0.0f64
+    let to_y: f64 = from_y + (-0.1f64)
+    let segs: Vec<PathSeg> = Vec.with_capacity(4u64)
+    let _ = arc_append(from_x, from_y, to_x, to_y, 0.5f64, 0.5f64, 0.0f64, true, true, mut segs)
+    let start_pt: Pt = tf_user(from_x, from_y, factor)
+    let prev_pt: Pt = start_pt
+    let zero_c: Cubic = Cubic { p0: pt(0.0f32, 0.0f32), p1: pt(0.0f32, 0.0f32), p2: pt(0.0f32, 0.0f32), p3: pt(0.0f32, 0.0f32) }
+    let cubics: [Cubic; 4] = [zero_c, zero_c, zero_c, zero_c]
+    let i: u64 = 0u64
+    while i < segs.len() && i < 4u64 {
+        let seg: PathSeg = segs[i]
+        let c: Cubic = if seg.kind == 1u8 {
+            Cubic {
+                p0: prev_pt
+                p1: pt(seg.b.x * factor, seg.b.y * factor)
+                p2: pt(seg.c.x * factor, seg.c.y * factor)
+                p3: pt(seg.d.x * factor, seg.d.y * factor)
+            }
+        } else {
+            Cubic { p0: prev_pt, p1: prev_pt, p2: prev_pt, p3: pt(seg.d.x * factor, seg.d.y * factor) }
+        }
+        cubics[i] = c
+        prev_pt = c.p3
+        i += 1u64
+    }
+    CirclePath { cubics, n: i, start: start_pt, end: prev_pt }
+}

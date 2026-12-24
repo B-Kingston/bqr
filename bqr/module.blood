@@ -1,0 +1,109 @@
+namespace bqr
+
+
+/// What a module is for. In the order of `fast_qr::ModuleType`:
+/// the byte form is the position here times two.
+@derive(Copy, Eq, Ord, Show)
+pub enum ModuleType {
+    Data
+    FinderPattern
+    Alignment
+    Timing
+    Format
+    Version
+    DarkModule
+    Empty
+}
+
+/// The byte `fast_qr` stores for this type (`type as u8`, twice the position).
+pub fn ModuleType.to_u8(t: ModuleType) -> u8 {
+    match t {
+        .Data => 0
+        .FinderPattern => 2
+        .Alignment => 4
+        .Timing => 6
+        .Format => 8
+        .Version => 10
+        .DarkModule => 12
+        .Empty => 14
+    }
+}
+
+/// The type with `fast_qr`'s `From<u8>` number: 0 is `Data`, 1 is
+/// `FinderPattern`, and so on through 7 for `Empty`; `None` from 8.
+/// This is the shifted value `Module.raw >> 1`, not the byte form of `to_u8`.
+pub fn ModuleType.from_u8(value: u8) -> Option<ModuleType> {
+    match value {
+        0 => .Some(.Data)
+        1 => .Some(.FinderPattern)
+        2 => .Some(.Alignment)
+        3 => .Some(.Timing)
+        4 => .Some(.Format)
+        5 => .Some(.Version)
+        6 => .Some(.DarkModule)
+        7 => .Some(.Empty)
+        _ => .None
+    }
+}
+
+/// One module: bit 0 is the colour (1 is dark), the rest its `ModuleType`.
+/// `raw` equals the byte inside `fast_qr::Module`.
+@derive(Copy, Eq, Show)
+pub struct Module { pub raw: u8 }
+
+/// `true` for a dark module, as in `fast_qr::Module::DARK`.
+pub const Module.DARK: bool = true
+/// `false` for a light module, as in `fast_qr::Module::LIGHT`.
+pub const Module.LIGHT: bool = false
+
+/// A module with `value` and the type `ty`.
+pub fn Module.new(value: bool, ty: ModuleType) -> Module {
+    let bit: u8 = if value { 1 } else { 0 }
+    Module { raw: bit | ModuleType.to_u8(ty) }
+}
+
+/// A module with type `Data`.
+pub fn Module.data(value: bool) -> Module { Module.new(value, .Data) }
+/// A module with type `FinderPattern`.
+pub fn Module.finder_pattern(value: bool) -> Module { Module.new(value, .FinderPattern) }
+/// A module with type `Alignment`.
+pub fn Module.alignment(value: bool) -> Module { Module.new(value, .Alignment) }
+/// A module with type `Timing`.
+pub fn Module.timing(value: bool) -> Module { Module.new(value, .Timing) }
+/// A module with type `Format`.
+pub fn Module.format(value: bool) -> Module { Module.new(value, .Format) }
+/// A module with type `Version`.
+pub fn Module.version(value: bool) -> Module { Module.new(value, .Version) }
+/// A module with type `DarkModule`.
+pub fn Module.dark(value: bool) -> Module { Module.new(value, .DarkModule) }
+/// A module with type `Empty`.
+pub fn Module.empty(value: bool) -> Module { Module.new(value, .Empty) }
+
+/// A module from a bool, as `fast_qr`'s `From<bool>`: type `Empty`.
+pub fn Module.from_bool(value: bool) -> Module { Module.empty(value) }
+
+/// Whether the module is dark (bit 0).
+pub fn Module.value(m: Module) -> bool {
+    (m.raw & 1) == 1
+}
+
+/// The module type (the upper bits).
+/// `fast_qr` traps on a byte that holds no type; so does this.
+pub fn Module.module_type(m: Module) -> ModuleType {
+    assert m.raw < 16
+    ModuleType.from_u8(m.raw >> 1) ?? .Data
+}
+
+/// Sets the colour, keeping the type.
+pub fn Module.set(mut m: Module, value: bool) {
+    if value {
+        m.raw |= 1
+    } else {
+        m.raw &= 0xFE
+    }
+}
+
+/// Flips the colour, keeping the type.
+pub fn Module.toggle(mut m: Module) {
+    m.raw ^= 1
+}

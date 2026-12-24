@@ -1,0 +1,965 @@
+namespace bqr
+
+// Slow reference written like fast_qr's default.rs, placement.rs,
+// datamasking.rs and score.rs (one byte per module), plus table derivations.
+
+priv fn raw_module(t: u8, dark: bool) -> u8 {
+    let b: u8 = t << 1u8
+    if dark { b | 1u8 } else { b }
+}
+
+priv fn type_of_raw(raw: u8) -> u64 {
+    (raw >> 1u8).to_u64()
+}
+
+priv fn slow_finder(mut mat: Vec<u8>, n: u64, y0: u64, x0: u64) {
+    let j: u64 = 0u64
+    while j <= 6u64 {
+        mat[(y0) * n + (x0 + j)] = raw_module(1u8, true)
+        mat[(6u64 + y0) * n + (x0 + j)] = raw_module(1u8, true)
+        mat[(y0 + j) * n + (x0)] = raw_module(1u8, true)
+        mat[(y0 + j) * n + (6u64 + x0)] = raw_module(1u8, true)
+        j += 1u64
+    }
+    let k: u64 = 1u64
+    while k <= 5u64 {
+        mat[(y0 + 1u64) * n + (x0 + k)] = raw_module(1u8, false)
+        mat[(5u64 + y0) * n + (x0 + k)] = raw_module(1u8, false)
+        mat[(y0 + k) * n + (x0 + 1u64)] = raw_module(1u8, false)
+        mat[(y0 + k) * n + (5u64 + x0)] = raw_module(1u8, false)
+        k += 1u64
+    }
+    let m: u64 = 2u64
+    while m <= 4u64 {
+        mat[(y0 + m) * n + (x0 + 2u64)] = raw_module(1u8, true)
+        mat[(y0 + m) * n + (x0 + 3u64)] = raw_module(1u8, true)
+        mat[(y0 + m) * n + (x0 + 4u64)] = raw_module(1u8, true)
+        m += 1u64
+    }
+}
+
+/// Mirrors default::create_matrix exactly, including later overwrites.
+priv fn slow_create(v: Version) -> Vec<u8> {
+    let vi: u64 = version_index(v)
+    let n: u64 = VERSION_SIZES[vi]
+    let mat: Vec<u8> = Vec.with_capacity<u8>(n * n)
+    let z: u64 = 0u64
+    while z < n * n {
+        mat.push(raw_module(0u8, false))
+        z += 1u64
+    }
+
+    slow_finder(mut mat, n, 0u64, 0u64)
+    slow_finder(mut mat, n, n - 7u64, 0u64)
+    slow_finder(mut mat, n, 0u64, n - 7u64)
+
+    let i: u64 = 8u64
+    while i < n - 7u64 {
+        let dark: bool = (8u64 % 2u64) == (i % 2u64)
+        mat[6u64 * n + i] = raw_module(3u8, dark)
+        mat[i * n + 6u64] = raw_module(3u8, dark)
+        i += 1u64
+    }
+
+    mat[(n - 8u64) * n + 8u64] = raw_module(6u8, true)
+
+    if vi >= 1u64 {
+        let count: u64 = ALIGN_COUNTS[vi]
+        if count > 0u64 {
+            let off: u64 = ALIGN_OFFSETS[vi]
+            let last: u64 = count - 1u64
+            let iy: u64 = 0u64
+            while iy < count {
+                let ay: u64 = ALIGN_CENTERS[off + iy]
+                let ix: u64 = 0u64
+                while ix < count {
+                    if !((iy == 0u64 && (ix == last || ix == 0u64))
+                        || (iy == last && ix == 0u64)) {
+                        let ax: u64 = ALIGN_CENTERS[off + ix]
+                        let y: u64 = ay - 2u64
+                        let x: u64 = ax - 2u64
+                        let o: u64 = 0u64
+                        while o <= 4u64 {
+                            mat[y * n + (x + o)] = raw_module(2u8, true)
+                            mat[(y + 4u64) * n + (x + o)] = raw_module(2u8, true)
+                            mat[(y + o) * n + x] = raw_module(2u8, true)
+                            mat[(y + o) * n + (x + 4u64)] = raw_module(2u8, true)
+                            o += 1u64
+                        }
+                        let yy: u64 = ay - 1u64
+                        let xx: u64 = ax - 1u64
+                        let p: u64 = 0u64
+                        while p <= 2u64 {
+                            mat[yy * n + (xx + p)] = raw_module(2u8, false)
+                            mat[(yy + 2u64) * n + (xx + p)] = raw_module(2u8, false)
+                            mat[(yy + p) * n + xx] = raw_module(2u8, false)
+                            mat[(yy + p) * n + (xx + 2u64)] = raw_module(2u8, false)
+                            p += 1u64
+                        }
+                        mat[ay * n + ax] = raw_module(2u8, true)
+                    }
+                    ix += 1u64
+                }
+                iy += 1u64
+            }
+        }
+    }
+
+    if vi >= 6u64 {
+        let info: u64 = VERSION_BITS[vi]
+        let ii: u64 = 0u64
+        while ii <= 2u64 {
+            let jj: u64 = 0u64
+            while jj <= 5u64 {
+                let shift_i: u64 = 2u64 - ii
+                let shift_j: u64 = 5u64 - jj
+                let shift: u64 = (5u64 - shift_j) * 3u64 + (2u64 - shift_i)
+                let value: bool = (info & (1u64 << shift)) != 0u64
+                mat[jj * n + (n - 11u64 + ii)] = raw_module(5u8, value)
+                mat[(n - 11u64 + ii) * n + jj] = raw_module(5u8, value)
+                jj += 1u64
+            }
+            ii += 1u64
+        }
+    }
+
+    let e: u64 = 0u64
+    while e <= 7u64 {
+        mat[e * n + 7u64] = raw_module(7u8, false)
+        mat[7u64 * n + e] = raw_module(7u8, false)
+        mat[(n - 8u64 + e) * n + 7u64] = raw_module(7u8, false)
+        mat[(n - 8u64) * n + e] = raw_module(7u8, false)
+        mat[e * n + (n - 8u64)] = raw_module(7u8, false)
+        mat[7u64 * n + (n - 8u64 + e)] = raw_module(7u8, false)
+        e += 1u64
+    }
+
+    let f: u64 = 0u64
+    while f <= 5u64 {
+        mat[8u64 * n + f] = raw_module(4u8, false)
+        mat[f * n + 8u64] = raw_module(4u8, false)
+        mat[8u64 * n + (n - 1u64 - f)] = raw_module(4u8, false)
+        mat[(n - 1u64 - f) * n + 8u64] = raw_module(4u8, false)
+        f += 1u64
+    }
+    mat[8u64 * n + 7u64] = raw_module(4u8, false)
+    mat[8u64 * n + 8u64] = raw_module(4u8, false)
+    mat[7u64 * n + 8u64] = raw_module(4u8, false)
+    mat[8u64 * n + (n - 7u64)] = raw_module(4u8, false)
+    mat[8u64 * n + (n - 8u64)] = raw_module(4u8, false)
+    mat[(n - 7u64) * n + 8u64] = raw_module(4u8, false)
+
+    mat
+}
+
+priv fn codeword_bit(cw: [u8], idx: u64) -> u8 {
+    if idx < cw.len() * 8u64 {
+        let b: u64 = cw[idx >> 3u64].to_u64()
+        if ((b >> (7u64 - (idx & 7u64))) & 1u64) != 0u64 { 1u8 } else { 0u8 }
+    } else {
+        0u8
+    }
+}
+
+priv fn slow_place(mut mat: Vec<u8>, cw: [u8], v: Version) {
+    let vi: u64 = version_index(v)
+    let n: u64 = VERSION_SIZES[vi]
+    let rev: bool = true
+    let idx: u64 = 0u64
+    let x0: u64 = n - 1u64
+    let x: u64 = x0
+    while x > 0u64 {
+        let k: u64 = 0u64
+        while k < n {
+            let y: u64 = if rev { n - 1u64 - k } else { k }
+            let yi: u64 = y * n
+            if (mat[yi + x] >> 1u8) == 0u8 {
+                let bit: u8 = codeword_bit(cw, idx)
+                mat[yi + x] = (mat[yi + x] & 0xfeu8) | bit
+                idx += 1u64
+            }
+            if (mat[yi + x - 1u64] >> 1u8) == 0u8 {
+                let bit: u8 = codeword_bit(cw, idx)
+                mat[yi + x - 1u64] = (mat[yi + x - 1u64] & 0xfeu8) | bit
+                idx += 1u64
+            }
+            k += 1u64
+        }
+        rev = !rev
+        if x > 8u64 {
+            x -= 2u64
+        } else if x == 8u64 {
+            x = 5u64
+        } else if x == 1u64 {
+            break
+        } else {
+            x -= 2u64
+        }
+    }
+}
+
+priv fn slow_toggle(mut mat: Vec<u8>, idx: u64) {
+    if (mat[idx] >> 1u8) == 0u8 {
+        mat[idx] ^= 1u8
+    }
+}
+
+priv fn slow_5_6(mut mat: Vec<u8>, n: u64, mi: u64) {
+    let oys: [u64; 12] = [2u64, 3u64, 3u64, 4u64, 1u64, 1u64, 2u64, 2u64, 4u64, 4u64, 5u64, 5u64]
+    let oxs: [u64; 12] = [3u64, 2u64, 4u64, 3u64, 1u64, 2u64, 1u64, 4u64, 2u64, 5u64, 4u64, 5u64]
+    let count: u64 = if mi == 5u64 { 4u64 } else { 12u64 }
+
+    let row: u64 = 0u64
+    while row < n {
+        let column: u64 = 0u64
+        while column < n {
+            slow_toggle(mut mat, row * n + column)
+            if (row % 6u64 != 0u64 || column % 6u64 != 0u64) {
+                slow_toggle(mut mat, column * n + row)
+            }
+            column += 1u64
+        }
+        row += 6u64
+    }
+
+    row = 0u64
+    while row < n {
+        let column: u64 = 0u64
+        while column < n {
+            let oi: u64 = 0u64
+            while oi < count {
+                let y: u64 = row + oys[oi]
+                let x: u64 = column + oxs[oi]
+                if y < n && x < n {
+                    slow_toggle(mut mat, y * n + x)
+                }
+                oi += 1u64
+            }
+            column += 6u64
+        }
+        row += 6u64
+    }
+}
+
+priv fn slow_mask(mut mat: Vec<u8>, n: u64, mi: u64) {
+    if mi == 0u64 {
+        let row: u64 = 0u64
+        while row < n {
+            let col: u64 = row & 1u64
+            while col < n {
+                slow_toggle(mut mat, row * n + col)
+                col += 2u64
+            }
+            row += 1u64
+        }
+    } else if mi == 1u64 {
+        let row: u64 = 0u64
+        while row < n {
+            let col: u64 = 0u64
+            while col < n {
+                slow_toggle(mut mat, row * n + col)
+                col += 1u64
+            }
+            row += 2u64
+        }
+    } else if mi == 2u64 {
+        let row: u64 = 0u64
+        while row < n {
+            let col: u64 = 0u64
+            while col < n {
+                slow_toggle(mut mat, row * n + col)
+                col += 3u64
+            }
+            row += 1u64
+        }
+    } else if mi == 3u64 {
+        let row: u64 = 0u64
+        while row < n {
+            let start: u64 = (3u64 - (row % 3u64)) % 3u64
+            let col: u64 = start
+            while col < n {
+                slow_toggle(mut mat, row * n + col)
+                col += 3u64
+            }
+            row += 1u64
+        }
+    } else if mi == 4u64 {
+        let row: u64 = 0u64
+        while row < n {
+            let start: u64 = ((row >> 1u64) & 1u64) * 3u64
+            let column: u64 = start
+            while column < n {
+                let end: u64 = if column + 3u64 < n { column + 3u64 } else { n }
+                let cell: u64 = column
+                while cell < end {
+                    slow_toggle(mut mat, row * n + cell)
+                    cell += 1u64
+                }
+                column += 6u64
+            }
+            row += 1u64
+        }
+    } else if mi == 5u64 || mi == 6u64 {
+        slow_5_6(mut mat, n, mi)
+    } else {
+        let row: u64 = 0u64
+        while row < n {
+            let col: u64 = row
+            while col < n {
+                if (((row + col) % 2u64) + ((row * col) % 3u64)) % 2u64 == 0u64 {
+                    slow_toggle(mut mat, row * n + col)
+                    if col != row {
+                        slow_toggle(mut mat, col * n + row)
+                    }
+                }
+                col += 1u64
+            }
+            row += 1u64
+        }
+    }
+}
+
+priv fn slow_format(mut mat: Vec<u8>, n: u64, ecl_idx: u64, mi: u64) {
+    let fmt: u64 = FORMAT_WORDS[ecl_idx][mi]
+    let i: u64 = 5u64
+    while true {
+        let shift: u64 = 1u64 << (i + 9u64)
+        let value: bool = (fmt & shift) != 0u64
+        mat[8u64 * n + (5u64 - i)] = raw_module(4u8, value)
+        mat[(n - 6u64 + i) * n + 8u64] = raw_module(4u8, value)
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    let j: u64 = 0u64
+    while j <= 5u64 {
+        let shift: u64 = 1u64 << j
+        let value: bool = (fmt & shift) != 0u64
+        mat[j * n + 8u64] = raw_module(4u8, value)
+        mat[8u64 * n + (n - j - 1u64)] = raw_module(4u8, value)
+        j += 1u64
+    }
+    let v8: bool = (fmt & (1u64 << 8u64)) != 0u64
+    mat[8u64 * n + 7u64] = raw_module(4u8, v8)
+    mat[(n - 7u64) * n + 8u64] = raw_module(4u8, v8)
+    let v7: bool = (fmt & (1u64 << 7u64)) != 0u64
+    mat[8u64 * n + 8u64] = raw_module(4u8, v7)
+    mat[8u64 * n + (n - 8u64)] = raw_module(4u8, v7)
+    let v6: bool = (fmt & (1u64 << 6u64)) != 0u64
+    mat[7u64 * n + 8u64] = raw_module(4u8, v6)
+    mat[8u64 * n + (n - 7u64)] = raw_module(4u8, v6)
+}
+
+/// score.rs line(): buffered u16 scan with leading/trailing quiet-zone zeros.
+priv fn slow_line(line: [u8]) -> (u64, u64) {
+    let n: u64 = line.len()
+    let line_score: u64 = 0u64
+    let patt_score: u64 = 0u64
+    let count: u64 = 1u64
+    let current: bool = !(line[0] != 0u8)
+    let buffer: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let v: bool = line[i] != 0u8
+        buffer = ((buffer << 1u64) | (if v { 1u64 } else { 0u64 })) & 0x7ffu64
+        if buffer == 0b00001011101u64 || buffer == 0b10111010000u64 {
+            patt_score += 40u64
+        }
+        if v != current {
+            if count >= 5u64 {
+                line_score += count - 2u64
+            }
+            count = 0u64
+            current = v
+        }
+        count += 1u64
+        i += 1u64
+    }
+    if count >= 5u64 {
+        line_score += count - 2u64
+    }
+    let k: u64 = 0u64
+    while k < 4u64 {
+        buffer = (buffer << 1u64) & 0x7ffu64
+        if buffer == 0b10111010000u64 {
+            patt_score += 40u64
+        }
+        k += 1u64
+    }
+    (line_score, patt_score)
+}
+
+priv fn percent_value(p: u64) -> u64 {
+    let d: u64 = if p < 50u64 { p } else { 99u64 - p }
+    let k: u64 = d / 5u64
+    if k > 9u64 { 0u64 } else { 90u64 - 10u64 * k }
+}
+
+/// Returns (run total, lookalike match count, square penalty, dark penalty).
+priv fn slow_score_parts(mat: Vec<u8>, n: u64) -> (u64, u64, u64, u64) {
+    let run: u64 = 0u64
+    let patt: u64 = 0u64
+    let y: u64 = 0u64
+    while y < n {
+        let row: Vec<u8> = Vec.with_capacity<u8>(n)
+        let x: u64 = 0u64
+        while x < n {
+            row.push(mat[y * n + x] & 1u8)
+            x += 1u64
+        }
+        let l = slow_line(row.view_of())
+        run += l.0
+        patt += l.1 / 40u64
+        y += 1u64
+    }
+    let x: u64 = 0u64
+    while x < n {
+        let col: Vec<u8> = Vec.with_capacity<u8>(n)
+        let y2: u64 = 0u64
+        while y2 < n {
+            col.push(mat[y2 * n + x] & 1u8)
+            y2 += 1u64
+        }
+        let l = slow_line(col.view_of())
+        run += l.0
+        patt += l.1 / 40u64
+        x += 1u64
+    }
+
+    let squares: u64 = 0u64
+    let sy: u64 = 0u64
+    while sy + 1u64 < n {
+        let sx: u64 = 0u64
+        while sx + 1u64 < n {
+            let c: u8 = mat[sy * n + sx] & 1u8
+            if (mat[sy * n + sx + 1u64] & 1u8) == c
+                && (mat[(sy + 1u64) * n + sx] & 1u8) == c
+                && (mat[(sy + 1u64) * n + sx + 1u64] & 1u8) == c {
+                squares += 3u64
+            }
+            sx += 1u64
+        }
+        sy += 1u64
+    }
+
+    let dark: u64 = 0u64
+    let dy: u64 = 0u64
+    while dy < n {
+        let dx: u64 = 0u64
+        while dx < n {
+            dark += (mat[dy * n + dx] & 1u8).to_u64()
+            dx += 1u64
+        }
+        dy += 1u64
+    }
+    let dark_score: u64 = percent_value((dark * 100u64) / (n * n))
+    (run, patt, squares, dark_score)
+}
+
+priv fn hash_bits(bits: Bits, n: u64) -> u64 {
+    let h: u64 = 1469598103934665603u64
+    let y: u64 = 0u64
+    while y < n {
+        let x: u64 = 0u64
+        while x < n {
+            let b: u64 = (bits.words[y * 3u64 + (x >> 6u64)] >> (x & 63u64)) & 1u64
+            h = h ^ b
+            h = std.u64.wrapping_mul(h, 1099511628211u64)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    h
+}
+
+priv fn hash_colors(mat: Vec<u8>, n: u64) -> u64 {
+    let h: u64 = 1469598103934665603u64
+    let i: u64 = 0u64
+    while i < n * n {
+        h = h ^ (mat[i] & 1u8).to_u64()
+        h = std.u64.wrapping_mul(h, 1099511628211u64)
+        i += 1u64
+    }
+    h
+}
+
+priv fn mask_formula(mi: u64, x: u64, y: u64) -> bool {
+    if mi == 0u64 {
+        ((x + y) % 2u64) == 0u64
+    } else if mi == 1u64 {
+        (y % 2u64) == 0u64
+    } else if mi == 2u64 {
+        (x % 3u64) == 0u64
+    } else if mi == 3u64 {
+        ((x + y) % 3u64) == 0u64
+    } else if mi == 4u64 {
+        (((y >> 1u64) + (x / 3u64)) % 2u64) == 0u64
+    } else if mi == 5u64 || mi == 6u64 {
+        if y % 6u64 == 0u64 || x % 6u64 == 0u64 {
+            true
+        } else {
+            let my: u64 = y % 6u64
+            let mx: u64 = x % 6u64
+            if mi == 5u64 {
+                (my == 2u64 && mx == 3u64) || (my == 3u64 && mx == 2u64)
+                    || (my == 3u64 && mx == 4u64) || (my == 4u64 && mx == 3u64)
+            } else {
+                (my == 1u64 && (mx == 1u64 || mx == 2u64))
+                    || (my == 2u64 && (mx == 1u64 || mx == 3u64 || mx == 4u64))
+                    || (my == 3u64 && (mx == 2u64 || mx == 4u64))
+                    || (my == 4u64 && (mx == 2u64 || mx == 3u64 || mx == 5u64))
+                    || (my == 5u64 && (mx == 4u64 || mx == 5u64))
+            }
+        }
+    } else {
+        ((((x + y) % 2u64) + ((x * y) % 3u64)) % 2u64) == 0u64
+    }
+}
+
+priv fn bch_format(ei: u64, mi: u64) -> u64 {
+    let ecl: u64 = if ei == 0u64 { 1u64 } else if ei == 1u64 { 0u64 }
+        else if ei == 2u64 { 3u64 } else { 2u64 }
+    let data: u64 = (ecl << 3u64) | mi
+    let rem0: u64 = data << 10u64
+    let rem: u64 = rem0
+    let bit: u64 = 14u64
+    while bit >= 10u64 {
+        if ((rem >> bit) & 1u64) != 0u64 {
+            rem ^= 0x537u64 << (bit - 10u64)
+        }
+        if bit == 10u64 { break }
+        bit -= 1u64
+    }
+    ((data << 10u64) | (rem & 0x3ffu64)) ^ 0x5412u64
+}
+
+priv fn bch_version(vi: u64) -> u64 {
+    if vi < 6u64 {
+        0u64
+    } else {
+        let v: u64 = vi + 1u64
+        let rem: u64 = v << 12u64
+        let bit: u64 = 17u64
+        while bit >= 12u64 {
+            if ((rem >> bit) & 1u64) != 0u64 {
+                rem ^= 0x1f25u64 << (bit - 12u64)
+            }
+            if bit == 12u64 { break }
+            bit -= 1u64
+        }
+        (v << 12u64) | (rem & 0xfffu64)
+    }
+}
+
+test "tables derive from independent formulas" {
+    let mi: u64 = 0u64
+    while mi < 8u64 {
+        let y: u64 = 0u64
+        while y < 177u64 {
+            let row: [u64; 3] = MASK_ROWS[mi][y % 12u64]
+            let x: u64 = 0u64
+            while x < 177u64 {
+                let tab: bool = ((row[x >> 6u64] >> (x & 63u64)) & 1u64) != 0u64
+                assert tab == mask_formula(mi, x, y)
+                x += 1u64
+            }
+            y += 1u64
+        }
+        let line: u64 = 0u64
+        while line < 177u64 {
+            let at: u64 = 0u64
+            while at < 177u64 {
+                let rows: u32 = ROW_LANES[at % 12u64][line % 12u64][mi]
+                let cols: u32 = COL_LANES[at % 12u64][line % 12u64][mi]
+                let i: u64 = 0u64
+                while i < 32u64 {
+                    assert (((rows >> i.to_u32()) & 1u32) != 0u32) == mask_formula(mi, at + i, line)
+                    assert (((cols >> i.to_u32()) & 1u32) != 0u32) == mask_formula(mi, line, at + i)
+                    i += 1u64
+                }
+                at += STEP_WIDTH
+            }
+            line += 1u64
+        }
+        mi += 1u64
+    }
+
+    let ei: u64 = 0u64
+    while ei < 4u64 {
+        let mm: u64 = 0u64
+        while mm < 8u64 {
+            assert FORMAT_WORDS[ei][mm] == bch_format(ei, mm)
+            mm += 1u64
+        }
+        ei += 1u64
+    }
+
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        assert VERSION_BITS[vi] == bch_version(vi)
+        assert VERSION_SIZES[vi] == 21u64 + 4u64 * vi
+        vi += 1u64
+    }
+
+    let p: u64 = 0u64
+    while p < 100u64 {
+        assert PERCENT_PENALTY[p] == percent_value(p)
+        p += 1u64
+    }
+    assert PERCENT_PENALTY[100] == 90u64 // all-dark matrix: 441 * 100 / (21 * 21) == 100
+}
+
+test "bit helpers match bit-by-bit versions" {
+    let seed: u64 = 1
+    for round in 0..4000 {
+        seed = std.u64.wrapping_mul(seed, 6364136223846793005).wrapping_add(1442695040888963407)
+        let data: u64 = seed ^ (seed >> 29)
+        seed = std.u64.wrapping_mul(seed, 6364136223846793005).wrapping_add(1442695040888963407)
+        // Dense, sparse, full, empty and long-run masks.
+        let mask: u64 = match round % 5 {
+            0 => seed,
+            1 => seed & (seed >> 7) & (seed >> 13),
+            2 => std.u64.MAX << (seed >> 58),
+            3 => std.u64.MAX >> (seed >> 58),
+            _ => if round % 2 == 0 { 0 } else { std.u64.MAX },
+        }
+        let want: u64 = 0
+        let from: u64 = 63
+        let mixed: u64 = 0
+        for i in 0..64 {
+            let bit: u64 = 63 - i
+            if ((mask >> bit) & 1) != 0 {
+                want |= ((data >> from) & 1) << bit
+                if from > 0 { from -= 1 }
+            }
+            mixed |= ((data >> bit) & 1) << (if bit < 32 { bit * 2 } else { (bit - 32) * 2 + 1 })
+        }
+        assert deposit_high(mask, data) == want
+        assert interleave_bits(data) == mixed
+        assert separate_bits(mixed) == data
+    }
+
+    let cw: [u8; 11] = [0x81, 0x02, 0xf3, 0x44, 0x05, 0x96, 0x07, 0x58, 0xc9, 0x3a, 0xff]
+    for at in 0..100 {
+        let want: u64 = 0
+        for i in 0..64 { want = (want << 1) | (if codeword_bit(cw, at + i) == 0 { 0 } else { 1 }) }
+        assert read_stream64(cw, at) == want
+    }
+}
+
+test "module types, base patterns and data area match reference for all versions" {
+    assert VERSION_SIZES[0] == 21u64 && VERSION_SIZES[39] == 177u64
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: Version = version_at(vi)
+        let n: u64 = VERSION_SIZES[vi]
+        let mat: Vec<u8> = slow_create(v)
+        let base: Bits = Bits { words: [0u64; 531] }
+        draw_patterns(mut base.words, vi, n)
+        let area: [u64; 531] = [0; 531]
+        draw_data_area(mut area, vi, n)
+
+        let y: u64 = 0u64
+        while y < n {
+            let d0: u64 = 0u64
+            let d1: u64 = 0u64
+            let d2: u64 = 0u64
+            let x: u64 = 0u64
+            while x < n {
+                let idx: u64 = y * n + x
+                let raw: u8 = mat[idx]
+                let mt: ModuleType = module_type_at(v, y, x)
+                let ti: u64 = ModuleType.to_u8(mt).to_u64() >> 1
+                assert ti == type_of_raw(raw)
+                let dark: bool = (raw & 1u8) != 0u8
+                // Patterns are drawn transposed: line `x` holds column `x`.
+                let bb: bool = ((base.words[x * 3u64 + (y >> 6u64)] >> (y & 63u64)) & 1u64) != 0u64
+                assert dark == bb
+                if (raw >> 1u8) == 0u8 {
+                    if x < 64u64 { d0 |= 1u64 << x }
+                    else if x < 128u64 { d1 |= 1u64 << (x - 64u64) }
+                    else { d2 |= 1u64 << (x - 128u64) }
+                }
+                x += 1u64
+            }
+            assert d0 == area[y * 3 + 0]
+            assert d1 == area[y * 3 + 1]
+            assert d2 == area[y * 3 + 2]
+            y += 1u64
+        }
+        vi += 1u64
+    }
+}
+
+test "forced masks, placement, masking and score parts match reference for all versions" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: Version = version_at(vi)
+        let ei: u64 = vi % 4u64
+        let e: Ecl = ecl_at(ei)
+        let n: u64 = VERSION_SIZES[vi]
+        let cw: Vec<u8> = make_codewords(vi, 50_000u64 + vi * 17u64)
+        let src: [u8] = cw.view_of()
+
+        let placed: Vec<u8> = slow_create(v)
+        slow_place(mut placed, src, v)
+
+        let base: Bits = Bits { words: [0u64; 531] }
+        let trans: Bits = Bits { words: [0u64; 531] }
+        let area: [u64; 531] = [0; 531]
+        draw_data_area(mut area, vi, n)
+        build_base(mut base.words, mut trans.words, src, area, vi, n)
+
+        let best_score: u64 = 0xffff_ffff_ffff_ffffu64
+        let best_mi: u64 = 0u64
+        let lines: [simd<u32, 8>; 191] = [splat(0); 191]
+        let parts = score_parts(base.words, trans.words, area, mut lines, ei, n)
+        let mi: u64 = 0u64
+        while mi < 8u64 {
+            let slow_cand: Vec<u8> = placed.clone()
+            slow_format(mut slow_cand, n, ei, mi)
+            slow_mask(mut slow_cand, n, mi)
+            let slow_parts = slow_score_parts(slow_cand, n)
+            assert std.simd.u32x8.lane(parts.runs, mi).to_u64() == slow_parts.0
+            assert std.simd.u32x8.lane(parts.finders, mi).to_u64() == slow_parts.1
+            assert std.simd.u32x8.lane(parts.squares, mi).to_u64() * 3u64 == slow_parts.2
+            assert PERCENT_PENALTY[std.simd.u32x8.lane(parts.dark, mi).to_u64() * 100u64 / (n * n)] == slow_parts.3
+            let total: u64 = slow_parts.0 + slow_parts.1 * 40u64 + slow_parts.2 + slow_parts.3
+            if total < best_score {
+                best_score = total
+                best_mi = mi
+            }
+
+            let out: Bits = Bits { words: [0u64; 531] }
+            let forced: Mask = mask_at(mi)
+            let got: Mask = build_matrix(src, e, v, Option<Mask>.Some(forced), mut out)
+            assert (got).number() == mi
+            assert hash_bits(out, n) == hash_colors(slow_cand, n)
+            mi += 1u64
+        }
+
+        let auto: Bits = Bits { words: [0u64; 531] }
+        let chosen: Mask = build_matrix(src, e, v, Option<Mask>.None, mut auto)
+        assert (chosen).number() == best_mi
+        vi += 1u64
+    }
+}
+
+/// Scores `line` as the last column of a symbol, in one mask's lane only, so a
+/// mix-up of lanes or columns shows too.
+priv fn check_line(line: Vec<u8>, expect_matches: Option<u64>) {
+    let n: u64 = line.len()
+    let slow = slow_line(line.view_of())
+    let zero = splat(0)
+    let lane: u64 = n % 8
+    let lines: [simd<u32, 8>; 191] = [zero; 191]
+    for i in 0..n {
+        let v: [u32; 8] = [0; 8]
+        v[lane] = line[i].to_u32()
+        lines[PAD_LINES + i] = std.simd.u32x8.from_array(v)
+    }
+    let sum = ScoreParts { runs: zero, finders: zero, squares: zero, dark: zero }
+    score_lines(lines, n, n - 1, true, mut sum)
+    assert std.simd.u32x8.lane(sum.runs, lane).to_u64() == slow.0
+    let matches: u64 = std.simd.u32x8.lane(sum.finders, lane).to_u64()
+    assert matches * 40 == slow.1
+    if expect_matches is .Some(m) {
+        assert matches == m
+    }
+    let dark: u64 = 0
+    for m in line { dark += m.to_u64() }
+    assert std.simd.u32x8.reduce_add(sum.dark).to_u64() == dark
+    assert std.simd.u32x8.reduce_add(sum.squares) == 0
+    // The empty lanes are one light run each.
+    assert std.simd.u32x8.lane(sum.runs, (lane + 1) % 8).to_u64() == n - 2
+}
+
+test "a uniform symbol fills the byte counters without overflow" {
+    // 31 lines of 8 equal modules a byte, the most the counters are given.
+    for n in [21u64, 32, 33, 63, 64, 125, 177] {
+        for dark in [0u32, 1] {
+            let zero = splat(0)
+            let lines: [simd<u32, 8>; 191] = [zero; 191]
+            for i in 0..n { lines[PAD_LINES + i] = if dark == 1 { ~zero } else { zero } }
+            let sum = ScoreParts { runs: zero, finders: zero, squares: zero, dark: zero }
+            score_lines(lines, n, 0, true, mut sum)
+            let columns: u64 = if n < STEP_WIDTH { n } else { STEP_WIDTH }
+            let pairs: u64 = if n - 1 < STEP_WIDTH { n - 1 } else { STEP_WIDTH }
+            for lane in 0..8 {
+                assert std.simd.u32x8.lane(sum.runs, lane).to_u64() == columns * (n - 2)
+                assert std.simd.u32x8.lane(sum.squares, lane).to_u64() == pairs * (n - 1)
+                assert std.simd.u32x8.lane(sum.dark, lane).to_u64() == columns * n * dark.to_u64()
+                assert std.simd.u32x8.lane(sum.finders, lane) == 0
+            }
+        }
+    }
+}
+
+test "line edges: runs, word crossings, lookalikes at edges and double lookalike" {
+    // Run ending at the last module.
+    let n: u64 = 21u64
+    let line: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        line.push(if i >= 16u64 { 1u8 } else { 0u8 })
+        i += 1u64
+    }
+    check_line(line, Option<u64>.None)
+
+    // Runs crossing 63/64 and 127/128 in a 129-module line.
+    let n2: u64 = 129u64
+    let line2: Vec<u8> = Vec.with_capacity<u8>(n2)
+    let j: u64 = 0u64
+    while j < n2 {
+        let on: bool = (j >= 60u64 && j <= 68u64) || (j >= 124u64 && j <= 132u64)
+        line2.push(if on { 1u8 } else { 0u8 })
+        j += 1u64
+    }
+    check_line(line2, Option<u64>.None)
+
+    // Lookalike touching the left edge (quiet zone before only).
+    let left: Vec<u8> = Vec.with_capacity<u8>(n)
+    let k: u64 = 0u64
+    while k < n {
+        let v: u8 = if k == 0u64 || k == 2u64 || k == 3u64 || k == 4u64 || k == 6u64 || k == 7u64 {
+            1u8
+        } else {
+            0u8
+        }
+        left.push(v)
+        k += 1u64
+    }
+    check_line(left, Option<u64>.Some(1u64))
+
+    // Lookalike touching the right edge (quiet zone after only).
+    let right: Vec<u8> = Vec.with_capacity<u8>(n)
+    let r: u64 = 0u64
+    while r < n {
+        let v: u8 = if r == 13u64 || r == 14u64 || r == 16u64 || r == 17u64 || r == 18u64 || r == 20u64 {
+            1u8
+        } else {
+            0u8
+        }
+        right.push(v)
+        r += 1u64
+    }
+    check_line(right, Option<u64>.Some(1u64))
+
+    // Lookalike with four lights on both sides counts twice.
+    let both: Vec<u8> = Vec.with_capacity<u8>(n)
+    let b: u64 = 0u64
+    while b < n {
+        let v: u8 = if b == 5u64 || b == 7u64 || b == 8u64 || b == 9u64 || b == 11u64 {
+            1u8
+        } else {
+            0u8
+        }
+        both.push(v)
+        b += 1u64
+    }
+    check_line(both, Option<u64>.Some(2u64))
+
+    // Lookalike crossing bit 63/64 in a 129-module line.
+    let cross: Vec<u8> = Vec.with_capacity<u8>(n2)
+    let c: u64 = 0u64
+    while c < n2 {
+        let v: u8 = if c == 61u64 || c == 63u64 || c == 64u64 || c == 65u64 || c == 67u64 {
+            1u8
+        } else {
+            0u8
+        }
+        cross.push(v)
+        c += 1u64
+    }
+    check_line(cross, Option<u64>.Some(2u64))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_build(mut out: Bits, cw: [u8], e: Ecl, v: Version, forced: Option<Mask>) -> Mask {
+    build_matrix(cw, e, v, forced, mut out)
+}
+
+test "build_matrix allocates no heap on the stack budget path" {
+    let cw: [u8; 3706] = [0u8; 3706]
+    let out1: Bits = Bits { words: [0u64; 531] }
+    let m1: Mask = budget_build(mut out1, cw, .H, .V40, Option<Mask>.None)
+    assert (m1).number() < 8u64
+    let out2: Bits = Bits { words: [0u64; 531] }
+    let m2: Mask = budget_build(mut out2, cw, .L, .V25, Option<Mask>.Some(.Meadow))
+    assert m2 == .Meadow
+}
+
+test "module_type_at is Data outside the symbol including u64 max" {
+    let versions: [Version; 4] = [.V01, .V02, .V10, .V40]
+    for v in versions {
+        let n: u64 = VERSION_SIZES[version_index(v)]
+        assert module_type_at(v, 0, n) == .Data
+        assert module_type_at(v, n, 0) == .Data
+        assert module_type_at(v, n, n) == .Data
+        assert module_type_at(v, 0, std.u64.MAX) == .Data
+        assert module_type_at(v, std.u64.MAX, 0) == .Data
+        assert module_type_at(v, std.u64.MAX, std.u64.MAX) == .Data
+        assert module_type_at(v, 177, 177) == .Data
+    }
+}
+
+test "bytes after the version codeword stream do not change the matrix or mask" {
+    let v: Version = .V02
+    let vi: u64 = version_index(v)
+    let total: u64 = TOTAL_CODEWORDS[vi].to_u64()
+    let cw: Vec<u8> = Vec.with_capacity<u8>(total + 1)
+    for i in 0..total {
+        cw.push(((i * 37u64 + 11u64) & 0xffu64).to_u8())
+    }
+    cw.push(0xFFu8)
+    let short: [u8] = cw.view_of()[0..total]
+    let long: [u8] = cw.view_of()[0..total + 1]
+    let a: Bits = Bits { words: [0u64; 531] }
+    let b: Bits = Bits { words: [0u64; 531] }
+    let ma: Mask = build_matrix(short, .L, v, Option<Mask>.None, mut a)
+    let mb: Mask = build_matrix(long, .L, v, Option<Mask>.None, mut b)
+    assert ma == mb
+    for i in 0..531 {
+        assert a.words[i] == b.words[i]
+    }
+}
+
+priv fn score_dark_percent(target: u64, expected_penalty: u64) {
+    let n: u64 = 21u64
+    let ei: u64 = 0u64
+    let zero: [u64; 531] = [0u64; 531]
+    let lines: [simd<u32, 8>; 191] = [splat(0); 191]
+    let empty_parts = score_parts(zero, zero, zero, mut lines, ei, n)
+    let fmt: u64 = std.simd.u32x8.lane(empty_parts.dark, 0).to_u64()
+    let src: [u64; 531] = [0u64; 531]
+    let base: u64 = target - fmt
+    let placed: u64 = 0u64
+    let y: u64 = 0u64
+    while y < n {
+        let x: u64 = 0u64
+        while x < n {
+            if x != 8u64 && y != 8u64 && placed < base {
+                src[y * 3 + x / 64u64] |= 1u64 << (x % 64u64)
+                placed += 1u64
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    assert placed == base
+    let lines2: [simd<u32, 8>; 191] = [splat(0); 191]
+    let parts = score_parts(src, zero, zero, mut lines2, ei, n)
+    assert std.simd.u32x8.lane(parts.dark, 0).to_u64() == target
+    assert PERCENT_PENALTY[target * 100u64 / (n * n)] == expected_penalty
+    let lines3: [simd<u32, 8>; 191] = [splat(0); 191]
+    let scores = mask_scores(src, zero, zero, mut lines3, ei, n)
+    let want: u64 = std.simd.u32x8.lane(parts.runs, 0).to_u64()
+        + std.simd.u32x8.lane(parts.finders, 0).to_u64() * 40u64
+        + std.simd.u32x8.lane(parts.squares, 0).to_u64() * 3u64
+        + expected_penalty
+    assert scores[0] == want
+}
+
+test "scoring at exactly 45 and 55 percent dark modules uses the right penalty" {
+    score_dark_percent(199u64, 0u64)
+    score_dark_percent(243u64, 10u64)
+}

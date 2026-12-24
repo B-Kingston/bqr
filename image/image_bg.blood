@@ -1,0 +1,221 @@
+namespace bqr.image
+
+// Image background rectangle for fast_qr's SvgBuilder::image output:
+// <rect x=.. y=.. width=.. height=.. fill=.. rx=..> parsed by usvg 0.45.1
+// into a tiny-skia path (square, rounded_square rx=1px, circle rx=1000px).
+// Geometry comes from bqr.image_geometry so it never drifts from SVG output.
+// Embedded picture decoding/drawing lives in embed*.blood; fast_qr draws embedded
+// data/local images by default while bqr.image requires caller-supplied local bytes.
+
+// Thin wrapper over the shared arc converter in arc.blood for usvg rect arcs
+// (x_rotation = 0, large_arc = false, sweep = true).
+priv fn img_arc_to(
+    from_x: f64, from_y: f64, to_x: f64, to_y: f64,
+    rx_in: f64, ry_in: f64, mut segs: Vec<PathSeg>,
+) -> Pt {
+    arc_append(from_x, from_y, to_x, to_y, rx_in, ry_in, 0.0f64, false, true, mut segs)
+}
+
+// Builds the tiny-skia path for the SVG rect (with optional rx/ry), in user
+// units and f32 arithmetic matching usvg's convert_rect.
+priv fn img_rect_segments(
+    x: f32, y: f32, width: f32, height: f32, rx_in: f32, ry_in: f32,
+) -> Vec<PathSeg> {
+    let segs: Vec<PathSeg> = Vec.new()
+    let rx: f32 = rx_in
+    let ry: f32 = ry_in
+    if rx > width / 2.0f32 { rx = width / 2.0f32 }
+    if ry > height / 2.0f32 { ry = height / 2.0f32 }
+    let is_zero: bool = rx <= 0.0f32 || rx.to_bits() <= 4u32
+    if is_zero {
+        let p0: Pt = pt(x, y)
+        let p1: Pt = pt(x + width, y)
+        let p2: Pt = pt(x + width, y + height)
+        let p3: Pt = pt(x, y + height)
+        segs.push(path_line(p0, p1))
+        segs.push(path_line(p1, p2))
+        segs.push(path_line(p2, p3))
+        segs.push(path_line(p3, p0))
+        return segs
+    }
+    // PathBuilder: move_to(x+rx, y); line_to(...); arc_to(...); ...; close()
+    let move_pt: Pt = pt(x + rx, y)
+    let prev: Pt = move_pt
+    let l1: Pt = pt(x + width - rx, y)
+    segs.push(path_line(prev, l1))
+    prev = l1
+    prev = img_arc_to(prev.x.to_f64(), prev.y.to_f64(), (x + width).to_f64(), (y + ry).to_f64(), rx.to_f64(), ry.to_f64(), mut segs)
+    let l2: Pt = pt(x + width, y + height - ry)
+    segs.push(path_line(prev, l2))
+    prev = l2
+    prev = img_arc_to(prev.x.to_f64(), prev.y.to_f64(), (x + width - rx).to_f64(), (y + height).to_f64(), rx.to_f64(), ry.to_f64(), mut segs)
+    let l3: Pt = pt(x + rx, y + height)
+    segs.push(path_line(prev, l3))
+    prev = l3
+    prev = img_arc_to(prev.x.to_f64(), prev.y.to_f64(), x.to_f64(), (y + height - ry).to_f64(), rx.to_f64(), ry.to_f64(), mut segs)
+    let l4: Pt = pt(x, y + ry)
+    segs.push(path_line(prev, l4))
+    prev = l4
+    prev = img_arc_to(prev.x.to_f64(), prev.y.to_f64(), (x + rx).to_f64(), y.to_f64(), rx.to_f64(), ry.to_f64(), mut segs)
+    // close: PathEdgeIter emits a closing line from the last point to move_to
+    segs.push(path_line(prev, move_pt))
+    segs
+}
+
+@inline
+priv fn sat_i32_from_f64(v: f64) -> i32 {
+    if v >= 2147483647.0f64 { 2147483647i32 }
+    else if v <= -2147483648.0f64 { -2147483648i32 }
+    else { v.to_i32() }
+}
+
+// tiny-skia scan::path_aa::fill_path bounds mode for an AA fill:
+// 0 = skip (no clip intersection / invalid bounds), 1 = contained (no clip),
+// 2 = use EdgeClipper. AA bounds use floor/ceil of the transformed path
+// bounds, unlike the non-AA conservative rounding.
+priv fn img_aa_mode(left: f32, top: f32, right: f32, bottom: f32, width: u64, height: u64) -> u8 {
+    let fl: f32 = std.f64.floor(left.to_f64()).to_f32()
+    let ft: f32 = std.f64.floor(top.to_f64()).to_f32()
+    let fr: f32 = std.f64.ceil(right.to_f64()).to_f32()
+    let fb: f32 = std.f64.ceil(bottom.to_f64()).to_f32()
+    if !fl.is_finite() || !ft.is_finite() || !fr.is_finite() || !fb.is_finite() { return 0u8 }
+    let wf: f32 = fr - fl
+    let hf: f32 = fb - ft
+    if !wf.is_finite() || !hf.is_finite() { return 0u8 }
+    let irx: i32 = sat_i32_from_f64(fl.to_f64())
+    let iry: i32 = sat_i32_from_f64(ft.to_f64())
+    let iw_i: i32 = if wf <= 0.0f32 { 1i32 } else { sat_i32_from_f64(std.f64.ceil(wf.to_f64())) }
+    let ih_i: i32 = if hf <= 0.0f32 { 1i32 } else { sat_i32_from_f64(std.f64.ceil(hf.to_f64())) }
+    if iw_i <= 0i32 || ih_i <= 0i32 { return 0u8 }
+    let irx64: i64 = irx.to_i64()
+    let iry64: i64 = iry.to_i64()
+    let iw: u32 = iw_i.to_u32()
+    let ih: u32 = ih_i.to_u32()
+    if irx64 + iw.to_i64() > 2147483647i64 || iry64 + ih.to_i64() > 2147483647i64 { return 0u8 }
+    let irr: i64 = irx64 + iw.to_i64()
+    let irb: i64 = iry64 + ih.to_i64()
+    // Intersect with the canvas clip: if empty, SuperBlitter returns early.
+    let clip_l: i64 = if irx64 > 0i64 { irx64 } else { 0i64 }
+    let clip_t: i64 = if iry64 > 0i64 { iry64 } else { 0i64 }
+    let clip_r: i64 = if irr < width.to_i64() { irr } else { width.to_i64() }
+    let clip_b: i64 = if irb < height.to_i64() { irb } else { height.to_i64() }
+    if clip_l >= clip_r || clip_t >= clip_b { return 0u8 }
+    if irx64 >= 0i64 && iry64 >= 0i64 && irr <= width.to_i64() && irb <= height.to_i64() {
+        1u8
+    } else {
+        2u8
+    }
+}
+
+// Paints the image background rect for an image option into `pixels`.
+priv fn paint_image_background(
+    options: bqr.SvgOptions, q: bqr.QrCode, d: Dims,
+    mut pixels: Vec<u8>, mut cov: Vec<u8>,
+) {
+    let col_opt: Option<Rgba> = parse_fill(options.image_background_color.to_str())
+    let color: Rgba = match col_opt {
+        .Some(c) => c,
+        .None => return,
+    }
+    let geom: (f64, f64, f64, f64) = match bqr.image_geometry(options, q.size()) {
+        .Some(g) => g,
+        .None => return,
+    }
+    // usvg parses the rect x/y attributes independently; an unparseable
+    // (NaN/inf) coordinate falls back to 0 while the other coordinate is kept.
+    let gx: f64 = if geom.0.is_finite() { geom.0 } else { 0.0f64 }
+    let gy: f64 = if geom.1.is_finite() { geom.1 } else { 0.0f64 }
+    let gb: f64 = geom.2
+    // Invalid/non-finite width or height makes usvg skip the rect, as does an
+    // infinite f32 coordinate after the conversion below.
+    if !gb.is_finite() {
+        return
+    }
+    let xf: f32 = gx.to_f32()
+    let yf: f32 = gy.to_f32()
+    let wf: f32 = gb.to_f32()
+    let hf: f32 = gb.to_f32()
+    // usvg convert_rect skips width/height that are not finite and > 0.
+    if !(wf > 0.0f32) || !wf.is_finite() || !(hf > 0.0f32) || !hf.is_finite() { return }
+    if !xf.is_finite() || !yf.is_finite() { return }
+    let rx: f32 = match options.image_background_shape {
+        .Circle => 1000.0f32,
+        .RoundedSquare => 1.0f32,
+        .Square => 0.0f32,
+    }
+    let segs: Vec<PathSeg> = img_rect_segments(xf, yf, wf, hf, rx, rx)
+    if segs.len() == 0u64 { return }
+    // Transform points by factor (tiny-skia Transform::from_scale map_points).
+    let factor: f32 = d.factor
+    let tb: BBox = bbox_empty(3.4028234e38f32)
+    let ti: u64 = 0u64
+    let tsegs: Vec<PathSeg> = Vec.with_capacity(segs.len())
+    while ti < segs.len() {
+        let s: PathSeg = segs[ti]
+        if s.kind == 0u8 {
+            let a: Pt = pt(s.a.x * factor, s.a.y * factor)
+            let d0: Pt = pt(s.d.x * factor, s.d.y * factor)
+            if !a.x.is_finite() || !a.y.is_finite() || !d0.x.is_finite() || !d0.y.is_finite() { return }
+            tsegs.push(path_line(a, d0))
+            bbox_add(mut tb, a)
+            bbox_add(mut tb, d0)
+        } else {
+            let a: Pt = pt(s.a.x * factor, s.a.y * factor)
+            let b: Pt = pt(s.b.x * factor, s.b.y * factor)
+            let c: Pt = pt(s.c.x * factor, s.c.y * factor)
+            let d0: Pt = pt(s.d.x * factor, s.d.y * factor)
+            if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite()
+                || !c.x.is_finite() || !c.y.is_finite() || !d0.x.is_finite() || !d0.y.is_finite() { return }
+            tsegs.push(path_cubic(a, b, c, d0))
+            bbox_add(mut tb, a)
+            bbox_add(mut tb, b)
+            bbox_add(mut tb, c)
+            bbox_add(mut tb, d0)
+        }
+        ti += 1u64
+    }
+    // tiny-skia fill_path is_too_big_for_math (NaN also skips)
+    let maxf: f32 = 3.4028234e38f32 * 0.25f32
+    if !(tb.minx >= -maxf && tb.miny >= -maxf && tb.maxx <= maxf && tb.maxy <= maxf) { return }
+    // tiny-skia fill_path's conservative_round_to_int must fit i32 / u32;
+    // extremely wide image rects saturate and are skipped there.
+    let bias: f64 = 0.5f64 + 1.5f64 / 64.0f64
+    let cix0: i32 = sat_i32_from_f64(std.f64.ceil(tb.minx.to_f64() - bias))
+    let ciy0: i32 = sat_i32_from_f64(std.f64.ceil(tb.miny.to_f64() - bias))
+    let cix1: i32 = sat_i32_from_f64(std.f64.floor(tb.maxx.to_f64() + bias))
+    let ciy1: i32 = sat_i32_from_f64(std.f64.floor(tb.maxy.to_f64() + bias))
+    if cix0 > cix1 || ciy0 > ciy1 { return }
+    let cw: i64 = cix1.to_i64() - cix0.to_i64()
+    let ch: i64 = ciy1.to_i64() - ciy0.to_i64()
+    if cw >= 2147483647i64 || ch >= 2147483647i64 { return }
+    let width: u64 = d.width
+    let height: u64 = d.height
+    let aa_mode: u8 = img_aa_mode(tb.minx, tb.miny, tb.maxx, tb.maxy, width, height)
+    if aa_mode == 0u8 { return }
+    let contained: bool = aa_mode == 1u8
+    let clip: Clip = Clip { left: 0.0f32, top: 0.0f32, right: width.to_f32(), bottom: height.to_f32() }
+    let edges: Vec<Edge> = Vec.new()
+    let ei: u64 = 0u64
+    while ei < tsegs.len() {
+        let s: PathSeg = tsegs[ei]
+        if s.kind == 0u8 {
+            append_or_clip_line(s.a, s.d, contained, clip, mut edges)
+        } else {
+            if contained {
+                let c: Cubic = Cubic { p0: s.a, p1: s.b, p2: s.c, p3: s.d }
+                let yp: Cubics = chop_cubic_y_extrema(c)
+                let j: u64 = 0u64
+                while j < yp.n {
+                    cubic_edges(yp.c[j], mut edges)
+                    j += 1u64
+                }
+            } else {
+                clip_cubic_append(s.a, s.b, s.c, s.d, clip, mut edges)
+            }
+        }
+        ei += 1u64
+    }
+    clear_cov(mut cov)
+    scan_edges(mut edges, width, height, mut cov)
+    blend_coverage(mut pixels, cov.view_of(), color, width, height)
+}

@@ -1,0 +1,91 @@
+namespace bqr.io
+
+priv fn io_test_with_newline(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1)
+    b.push_str(s)
+    b.push_byte('\n')
+    b.into_vec()
+}
+
+test "integration io: print uses FAST_QR_TERMINAL=ascii" {
+    let code = bqr.encode(b"HELLO", bqr.Options.default())?
+    let env: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "ascii"),
+    ])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        print(code)?
+        assert std.bytes.eq(std.sys.Stdio.Capture.stdout_bytes(), io_test_with_newline(code.to_ascii()))
+    }
+}
+
+test "integration io: print uses FAST_QR_TERMINAL=unicode" {
+    let code = bqr.encode(b"HELLO", bqr.Options.default())?
+    let env: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "unicode"),
+    ])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        print(code)?
+        assert std.bytes.eq(std.sys.Stdio.Capture.stdout_bytes(), io_test_with_newline(code.to_text()))
+    }
+}
+
+test "integration io: print falls back to platform style for other values" {
+    let code = bqr.encode(b"HELLO", bqr.Options.default())?
+    let env: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "other"),
+    ])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        print(code)?
+        let want = match TerminalStyle.detect() {
+            .Ascii => io_test_with_newline(code.to_ascii())
+            .Unicode => io_test_with_newline(code.to_text())
+        }
+        assert std.bytes.eq(std.sys.Stdio.Capture.stdout_bytes(), want)
+    }
+}
+
+test "integration io: write_text_file writes a real file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("bqr-io")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.r#test.TempDir.join(tmp, "out.txt")?
+        bqr.io.write_text_file(path, "hello\nworld")?
+        assert std.sys.Fs.read_text(path)? == "hello\nworld"
+    }
+}
+
+test "integration image io: reads regular files with a byte bound and rejects larger or missing files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        assert bqr.io.MAX_IMAGE_FILE_BYTES == 16_777_216u64
+        let tmp = std.r#test.TempDir.with_prefix("bqr-image-io")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.r#test.TempDir.join(tmp, "logo.bin")?
+        std.sys.write_text(path, "abcdef")?
+        let got: Vec<u8> = bqr.io.read_image_file(path, 6u64)?
+        assert got.len() == 6u64 && got[0u64] == 'a'
+        let refused: bool = match (try { let _ = bqr.io.read_image_file(path, 5u64)?; false }) {
+            .Ok(v) => v,
+            .Err(_) => true,
+        }
+        assert refused
+        let missing_path = std.r#test.TempDir.join(tmp, "missing.png")?
+        let missing: bool = match (try { let _ = bqr.io.read_image_file_default(missing_path)?; false }) {
+            .Ok(v) => v,
+            .Err(_) => true,
+        }
+        assert missing
+    }
+}
+
+
+test "integration image io: default read refuses a file above MAX_IMAGE_FILE_BYTES" {
+    provide { std.sys.MemFs } {
+        let bytes: Vec<u8> = Vec.filled(16_777_217u64, 0u8)
+        std.sys.Fs.write("huge.bin", bytes)?
+        let refused: bool = match (try { let _ = bqr.io.read_image_file_default("huge.bin")?; false }) {
+            .Ok(v) => v,
+            .Err(_) => true,
+        }
+        assert refused
+    }
+}

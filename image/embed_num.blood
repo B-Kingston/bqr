@@ -1,0 +1,192 @@
+namespace bqr.image
+
+// SVG length, number and viewBox parsing for the <image> element, ported from
+// svgtypes 0.15.3 (number.rs, length.rs, viewbox.rs).
+
+// ---------------------------------------------------------------------------
+// svgtypes 0.15.3 Stream::parse_number and Length parsing (subset needed by
+// usvg's <image> x/y/width/height and nested svg root width/height/viewBox).
+
+priv fn emb_is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn emb_skip_spaces(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && emb_is_space(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn emb_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn emb_parse_number(s: str, from: u64) -> Option<(f64, u64)> {
+    let i = emb_skip_spaces(s, from)
+    let start = i
+    if i >= s.len() { return .None }
+    let j = i
+    let c0 = s.byte(j)
+    if c0 == '+' || c0 == '-' {
+        j += 1
+        if j >= s.len() { return .None }
+    }
+    let c = s.byte(j)
+    if emb_is_digit(c) {
+        while j < s.len() && emb_is_digit(s.byte(j)) { j += 1 }
+    } else if c == '.' {
+        // dot handled below
+    } else {
+        return .None
+    }
+    if j < s.len() && s.byte(j) == '.' {
+        j += 1
+        while j < s.len() && emb_is_digit(s.byte(j)) { j += 1 }
+    }
+    if j < s.len() {
+        let ec = s.byte(j)
+        if ec == 'e' || ec == 'E' {
+            // svgtypes treats "em"/"ex" as a unit, not an exponent.
+            if j + 1 < s.len() && s.byte(j + 1) != 'm' && s.byte(j + 1) != 'x' {
+                let k = j + 1
+                if k < s.len() && (s.byte(k) == '+' || s.byte(k) == '-') { k += 1 }
+                if k < s.len() && emb_is_digit(s.byte(k)) {
+                    while k < s.len() && emb_is_digit(s.byte(k)) { k += 1 }
+                    j = k
+                } else {
+                    return .None
+                }
+            }
+        }
+    }
+    let text: str = s[start..j]
+    if text.len() == 0u64 || text == "." || text == "+" || text == "-" || text == "+." || text == "-." {
+        return .None
+    }
+    let v: f64 = match (try { std.num.parse_f64(text)? }) {
+        .Ok(x) => x,
+        .Err(_) => return .None,
+    }
+    if !v.is_finite() { return .None }
+    .Some((v, j))
+}
+
+/// Returns the number and the byte index after an optional unit, mirroring
+/// svgtypes::Stream::parse_length. Unit codes: 0 none, 1 em, 2 ex, 3 px,
+/// 4 in, 5 cm, 6 mm, 7 pt, 8 pc, 9 percent.
+priv fn emb_parse_length_raw(s: str) -> Option<(f64, u8, u64)> {
+    let (n, j) = match emb_parse_number(s, 0u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let unit: u8 = if j < s.len() && s.byte(j) == '%' {
+        9u8
+    } else if j + 1 < s.len() && s.byte(j) == 'e' && s.byte(j + 1) == 'm' {
+        1u8
+    } else if j + 1 < s.len() && s.byte(j) == 'e' && s.byte(j + 1) == 'x' {
+        2u8
+    } else if j + 1 < s.len() && s.byte(j) == 'p' && s.byte(j + 1) == 'x' {
+        3u8
+    } else if j + 1 < s.len() && s.byte(j) == 'i' && s.byte(j + 1) == 'n' {
+        4u8
+    } else if j + 1 < s.len() && s.byte(j) == 'c' && s.byte(j + 1) == 'm' {
+        5u8
+    } else if j + 1 < s.len() && s.byte(j) == 'm' && s.byte(j + 1) == 'm' {
+        6u8
+    } else if j + 1 < s.len() && s.byte(j) == 'p' && s.byte(j + 1) == 't' {
+        7u8
+    } else if j + 1 < s.len() && s.byte(j) == 'p' && s.byte(j + 1) == 'c' {
+        8u8
+    } else {
+        0u8
+    };
+    if unit == 9u8 {
+        j += 1
+    } else if unit != 0u8 {
+        j += 2
+    }
+    .Some((n, unit, j))
+}
+
+/// svgtypes::Length::from_str: whole input is one length, no trailing bytes.
+priv fn emb_parse_length_attr(s: str) -> Option<(f64, u8)> {
+    match emb_parse_length_raw(s) {
+        .Some(v) => {
+            if v.2 == s.len() {
+                .Some((v.0, v.1))
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+// usvg units::convert_length with default dpi 96 and font size 12.
+priv fn emb_convert_length(n: f64, unit: u8) -> f32 {
+    let x: f32 = n.to_f32()
+    if unit == 0u8 || unit == 3u8 {
+        x
+    } else if unit == 1u8 {
+        x * 12.0f32
+    } else if unit == 2u8 {
+        x * 12.0f32 / 2.0f32
+    } else if unit == 4u8 {
+        x * 96.0f32
+    } else if unit == 5u8 {
+        x * 96.0f32 / 2.54f32
+    } else if unit == 6u8 {
+        x * 96.0f32 / 25.4f32
+    } else if unit == 7u8 {
+        x * 96.0f32 / 72.0f32
+    } else if unit == 8u8 {
+        x * 96.0f32 / 6.0f32
+    } else {
+        x
+    }
+}
+
+priv fn emb_skip_viewbox_sep(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && emb_is_space(s.byte(i)) { i += 1u64 }
+    if i < s.len() && s.byte(i) == ',' { i += 1u64 }
+    i
+}
+
+// svgtypes ViewBox::from_str: four numbers separated by whitespace/commas.
+priv fn emb_parse_viewbox(s: str) -> Option<(f64, f64, f64, f64)> {
+    let (x, p1) = match emb_parse_number(s, 0u64) { .Some(v) => v, .None => return .None }
+    let p1 = emb_skip_viewbox_sep(s, p1)
+    let (y, p2) = match emb_parse_number(s, p1) { .Some(v) => v, .None => return .None }
+    let p2 = emb_skip_viewbox_sep(s, p2)
+    let (w, p3) = match emb_parse_number(s, p2) { .Some(v) => v, .None => return .None }
+    let p3 = emb_skip_viewbox_sep(s, p3)
+    let (h, _p4) = match emb_parse_number(s, p3) { .Some(v) => v, .None => return .None }
+    if w <= 0.0f64 || h <= 0.0f64 { return .None }
+    .Some((x, y, w, h))
+}
+
+
+// Rust format!("{:.2}", x) for usvg <image> geometry attributes. Large finite
+// values use shortest round-trip text (parseable back to the same f64); the
+// transformed rect overflow check decides whether usvg keeps the image.
+priv fn emb_format_decimal_2(x: f64) -> str {
+    let out = ""
+    if std.f64.is_nan(x) {
+        out.push("NaN")
+        return out
+    }
+    let neg = (x.to_bits() >> 63) != 0
+    if std.f64.is_infinite(x) {
+        out.push(if neg { "-inf" } else { "inf" })
+        return out
+    }
+    if neg { out.push_byte('-') }
+    let ax = std.f64.abs(x)
+    if ax >= 1e19f64 {
+        std.text.push_f64_shortest_compact(mut out, ax)
+    } else {
+        std.text.push_f64_ties_even(mut out, ax, 2)
+    }
+    out
+}

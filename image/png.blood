@@ -1,0 +1,108 @@
+namespace bqr.image
+
+// PNG encoder. Two-colour images use 1-bit indexed rows with an Up filter and
+// level 9 deflate for tiny files; other images use straight RGBA8 with unfiltered
+// rows and level 1 deflate (fast: round QR PNG encoding is dominated by pixels).
+// All deflate work is std.compress.deflate; CRC-32 is std.hash.crc32.
+
+priv fn push_chunk(mut out: Vec<u8>, kind: [u8; 4], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start: u64 = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(data)
+    let crc: u32 = std.hash.crc32(out.view_of()[start..out.len()])
+    out.push_u32_be(crc)
+}
+
+priv fn push_header(mut out: Vec<u8>, width: u64, height: u64, depth: u8, color: u8) {
+    let sig: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    out.push_bytes(sig)
+    let hdr: [u8; 13] = [
+        ((width >> 24u64) & 255u64).to_u8(),
+        ((width >> 16u64) & 255u64).to_u8(),
+        ((width >> 8u64) & 255u64).to_u8(),
+        (width & 255u64).to_u8(),
+        ((height >> 24u64) & 255u64).to_u8(),
+        ((height >> 16u64) & 255u64).to_u8(),
+        ((height >> 8u64) & 255u64).to_u8(),
+        (height & 255u64).to_u8(),
+        depth,
+        color,
+        0u8,
+        0u8,
+        0u8,
+    ]
+    push_chunk(mut out, b"IHDR", hdr)
+}
+
+priv fn finish_png(move out: Vec<u8>, palette: [u8], trns: [u8], filtered: [u8], level: u8) -> std.bytes.Bytes {
+    if palette.len() > 0u64 {
+        push_chunk(mut out, b"PLTE", palette)
+    }
+    if trns.len() > 0u64 {
+        push_chunk(mut out, b"tRNS", trns)
+    }
+    let z: Vec<u8> = std.compress.deflate.deflate_zlib_level(filtered, level)
+    push_chunk(mut out, b"IDAT", z.view_of())
+    push_chunk(mut out, b"IEND", b"")
+    std.bytes.Bytes.from_vec(move out)
+}
+
+/// Encodes a 1-bit palette image. `bits` is row-major packed bits, MSB first,
+/// `row_bytes` bytes per row. Rows are Up-filtered (previous row starts zero).
+priv fn encode_indexed(
+    width: u64, height: u64, bits: [u8], row_bytes: u64,
+    palette: [u8], trns: [u8],
+) -> std.bytes.Bytes {
+    let raw_len: u64 = (row_bytes + 1u64) * height
+    let filtered: Vec<u8> = Vec.with_capacity(raw_len)
+    let prev: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let y: u64 = 0u64
+    while y < height {
+        filtered.push_byte(2u8) // Up
+        let row_at: u64 = y * row_bytes
+        let i: u64 = 0u64
+        while i < row_bytes {
+            let cur: u8 = bits[row_at + i]
+            let up: u8 = prev[i]
+            filtered.push_byte(cur.wrapping_sub(up))
+            prev[i] = cur
+            i += 1u64
+        }
+        y += 1u64
+    }
+    let cap: u64 = 128u64 + palette.len() + trns.len() + raw_len + raw_len / 8u64 + 64u64
+    let out: Vec<u8> = Vec.with_capacity(cap)
+    push_header(mut out, width, height, 1u8, 3u8)
+    finish_png(move out, palette, trns, filtered.view_of(), 9u8)
+}
+
+// Straight RGBA8 with filter type 0 on every row and fast level 1 deflate.
+priv fn encode_rgba_unfiltered(width: u64, height: u64, rgba: [u8]) -> std.bytes.Bytes {
+    let row_bytes: u64 = width * 4u64
+    let raw_len: u64 = (row_bytes + 1u64) * height
+    let filtered: Vec<u8> = Vec.with_capacity(raw_len)
+    let y: u64 = 0u64
+    while y < height {
+        filtered.push_byte(0u8)
+        filtered.push_bytes(rgba[y * row_bytes..y * row_bytes + row_bytes])
+        y += 1u64
+    }
+    let cap: u64 = 128u64 + raw_len + raw_len / 8u64 + 1024u64
+    let out: Vec<u8> = Vec.with_capacity(cap)
+    push_header(mut out, width, height, 8u8, 6u8)
+    finish_png(move out, [], [], filtered.view_of(), 1u8)
+}
+
+// Filtered RGBA8 (or RGB8 when opaque) through the image package's PNG writer,
+// which samples rows to choose filters and compresses in fast blocks.
+fn encode_rgba(move rgba: Vec<u8>, width: u64, height: u64) -> std.bytes.Bytes {
+    if width * height <= image.MAX_RASTER_PIXELS {
+        let img = image.Image { w: width.to_u32(), h: height.to_u32(), pixels: rgba.clone() }
+        match (try { image.png_encode(img)? }) {
+            .Ok(bytes) => return std.bytes.Bytes.from_vec(move bytes),
+            .Err(_) => {},
+        }
+    }
+    encode_rgba_unfiltered(width, height, rgba.view_of())
+}

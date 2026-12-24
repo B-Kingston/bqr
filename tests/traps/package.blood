@@ -1,0 +1,10 @@
+/// Test-only package for `bqr`'s documented runtime traps: it enables the
+/// foreign-function layer that `std.test.TrapChild` needs to fork a child.
+Package {
+    name: "bqr.traps"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    ffi: Ffi {}
+    test_deps: [Dep { name: "bqr", caps: [] }]
+}

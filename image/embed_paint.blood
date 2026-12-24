@@ -1,0 +1,680 @@
+namespace bqr.image
+
+// Embedded picture resolution, usvg placement, tiny-skia raster painting and
+// report entry points.
+
+priv struct EmbResolved {
+    kind: EmbKind
+    data: Vec<u8>
+    meta: SvgMeta
+}
+
+@derive(Copy)
+priv struct EmbPlace {
+    sx: f32
+    sy: f32
+    tx: f32
+    ty: f32
+}
+
+priv fn emb_meta_zero() -> SvgMeta {
+    SvgMeta {
+        width: 0.0f32, height: 0.0f32, ref_w: 0.0f64, ref_h: 0.0f64,
+        restore_viewbox: false,
+        root_sx: 1.0f32, root_ky: 0.0f32, root_kx: 0.0f32, root_sy: 1.0f32,
+        root_tx: 0.0f32, root_ty: 0.0f32,
+    }
+}
+
+priv fn emb_notice(mut embed: EmbedState, notice: ImageNotice) {
+    if embed.notices.len() < 16u64 {
+        embed.notices.push(notice)
+    }
+}
+
+priv fn emb_resolve(
+    options: Options, href: str, mut embed: EmbedState,
+) -> Option<EmbResolved> fails { Error } {
+    let kind: EmbKind = .Png
+    let data: Vec<u8> = Vec.new<u8>()
+    let have: bool = false
+    let href_n: str = match emb_xml_href(href) {
+        .Some(v) => v,
+        .None => {
+            emb_notice(mut embed, .NotAPath)
+            return .None
+        }
+    }
+    let proc: DataProc = emb_data_process(href_n)
+    if proc.ok {
+        let decoded: DataBytes = emb_decode_data_body(href_n, proc)
+        if !decoded.ok {
+            if decoded.bad_base64 {
+                emb_notice(mut embed, .InvalidBase64)
+            } else if decoded.too_large {
+                emb_notice(mut embed, .TooLarge)
+            } else {
+                emb_notice(mut embed, .InvalidDataUri)
+            }
+            return .None
+        }
+        if proc.mime == MIME_OTHER {
+            emb_notice(mut embed, .UnsupportedMediaType)
+            return .None
+        }
+        if proc.mime == MIME_JPEG {
+            kind = .Jpeg; data = move decoded.bytes; have = true
+        } else if proc.mime == MIME_PNG {
+            kind = .Png; data = move decoded.bytes; have = true
+        } else if proc.mime == MIME_GIF {
+            kind = .Gif; data = move decoded.bytes; have = true
+        } else if proc.mime == MIME_WEBP {
+            kind = .Webp; data = move decoded.bytes; have = true
+        } else if proc.mime == MIME_SVG {
+            kind = .Svg; data = move decoded.bytes; have = true
+        } else {
+            // text/plain: content magic picks raster, otherwise usvg tries SVG.
+            match emb_magic_kind(decoded.bytes.view_of()) {
+                .Some(mk) => { kind = mk; data = move decoded.bytes; have = true }
+                .None => { kind = .Svg; data = move decoded.bytes; have = true }
+            }
+        }
+    } else if options.image_bytes is .Some(bytes) {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            emb_notice(mut embed, .TooLarge)
+            return .None
+        }
+        if emb_path_is_svg_ext(href_n) {
+            kind = .Svg; data = bytes.clone(); have = true
+        } else {
+            match emb_magic_kind(bytes.view_of()) {
+                .Some(mk) => { kind = mk; data = bytes.clone(); have = true }
+                .None => {
+                    emb_notice(mut embed, .NotAnImage)
+                    return .None
+                }
+            }
+        }
+    } else {
+        emb_notice(mut embed, .NotAPath)
+        return .None
+    }
+    if !have { return .None }
+    if kind is .Svg {
+        let svg_data: Vec<u8> = data
+        if svg_data.len() >= 2u64 && svg_data[0] == 0x1Fu8 && svg_data[1] == 0x8Bu8 {
+            match (try { std.compress.gzip.decompress(svg_data.view_of(), 4_194_304u64)? }) {
+                .Ok(out) => { svg_data = out }
+                .Err(err) => {
+                    match err {
+                        .OutputTooLarge => emb_notice(mut embed, .SvgTooLarge),
+                        _ => emb_notice(mut embed, .SvgMalformed),
+                    }
+                    return .None
+                }
+            }
+        }
+        match emb_svg_check(svg_data.view_of()) {
+            .Ok { meta } => {
+                let sized: SvgMeta = emb_svg_restore_size(svg_data.view_of(), meta)
+                return .Some(EmbResolved { kind, data: move svg_data, meta: sized })
+            }
+            .Malformed => {
+                emb_notice(mut embed, .SvgMalformed)
+                return .None
+            }
+            .Unsupported { feature } => {
+                fail Error.UnsupportedSvgFeature { feature }
+            }
+        }
+    }
+    .Some(EmbResolved { kind, data: move data, meta: emb_meta_zero() })
+}
+
+// usvg image parser: fit the image's actual size into the (rounded) image rect.
+priv fn emb_place(
+    options: bqr.SvgOptions, n: u64, actual_w: f32, actual_h: f32, factor: f32,
+) -> Option<EmbPlace> {
+    let geom: (f64, f64, f64, f64) = match bqr.image_geometry(options, n) {
+        .Some(g) => g,
+        .None => return .None,
+    }
+    let px: f64 = geom.0
+    let py: f64 = geom.1
+    let border: f64 = geom.2
+    let image_size: f64 = geom.3
+    let ix: f64 = px + (border - image_size) / 2.0f64
+    let iy: f64 = py + (border - image_size) / 2.0f64
+    let xs: str = emb_format_decimal_2(ix)
+    let ys: str = emb_format_decimal_2(iy)
+    let ws: str = emb_format_decimal_2(image_size)
+    let x_opt: Option<(f64, u8)> = emb_parse_length_attr(xs)
+    let y_opt: Option<(f64, u8)> = emb_parse_length_attr(ys)
+    let w_opt: Option<(f64, u8)> = emb_parse_length_attr(ws)
+    let h_opt: Option<(f64, u8)> = emb_parse_length_attr(ws)
+    let x: f32 = match x_opt {
+        .Some(v) => emb_convert_length(v.0, v.1),
+        .None => 0.0f32,
+    }
+    let y: f32 = match y_opt {
+        .Some(v) => emb_convert_length(v.0, v.1),
+        .None => 0.0f32,
+    }
+    let width: f32 = match w_opt {
+        .Some(v) => emb_convert_length(v.0, v.1),
+        .None => actual_w,
+    }
+    let height: f32 = match h_opt {
+        .Some(v) => emb_convert_length(v.0, v.1),
+        .None => actual_h,
+    }
+    // usvg adjusts a missing width/height attribute from the defined one.
+    let width2: f32 = width
+    let height2: f32 = height
+    match (w_opt, h_opt) {
+        (.Some(_), .None) => { height2 = actual_h * (width / actual_w) }
+        (.None, .Some(_)) => { width2 = actual_w * (height / actual_h) }
+        _ => {}
+    }
+    let rect = match emb_nzrect(x, y, width2, height2) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let rleft: f32 = rect.0
+    let rtop: f32 = rect.1
+    let rright: f32 = rect.2
+    let rbottom: f32 = rect.3
+    let rw: f32 = rright - rleft
+    let rh: f32 = rbottom - rtop
+    if !(rw > 0.0f32) || !(rh > 0.0f32) || !rw.is_finite() || !rh.is_finite() { return .None }
+    // preserveAspectRatio defaults to xMidYMid meet (aspect slice=false).
+    let rw_scaled: f32 = rh * actual_w / actual_h
+    let alw: f32 = rw
+    let alh: f32 = rh
+    if rw_scaled >= rw {
+        alw = rw
+        alh = rw * actual_h / actual_w
+    } else {
+        alw = rw_scaled
+        alh = rh
+    }
+    if !(alw > 0.0f32) || !(alh > 0.0f32) || !alw.is_finite() || !alh.is_finite() { return .None }
+    let alx: f32 = rleft + (rw - alw) / 2.0f32
+    let aly: f32 = rtop + (rh - alh) / 2.0f32
+    let vb = match emb_nzrect(alx, aly, alw, alh) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let vb_w: f32 = vb.2 - vb.0
+    let vb_h: f32 = vb.3 - vb.1
+    let isx: f32 = vb_w / actual_w
+    let isy: f32 = vb_h / actual_h
+    let itx: f32 = vb.0
+    let ity: f32 = vb.1
+    if !isx.is_finite() || !isy.is_finite() || !itx.is_finite() || !ity.is_finite() { return .None }
+    let a_identity: bool = factor == 1.0f32
+    let b_identity: bool = isx == 1.0f32 && isy == 1.0f32 && itx == 0.0f32 && ity == 0.0f32
+    let sx: f32 = if a_identity { isx } else if b_identity { factor } else { factor * isx }
+    let sy: f32 = if a_identity { isy } else if b_identity { factor } else { factor * isy }
+    let tx: f32 = if a_identity { itx } else if b_identity { 0.0f32 } else { factor * itx + 0.0f32 }
+    let ty: f32 = if a_identity { ity } else if b_identity { 0.0f32 } else { factor * ity + 0.0f32 }
+    if !sx.is_finite() || !sy.is_finite() || !tx.is_finite() || !ty.is_finite() { return .None }
+    // usvg checks NonZeroRect::transform(abs_transform) before adding the image
+    // node; an overflowing transformed rect skips the image instead of drawing it.
+    let q0x: f32 = rleft * sx + tx
+    let q0y: f32 = rtop * sy + ty
+    let q1x: f32 = rright * sx + tx
+    let q1y: f32 = rbottom * sy + ty
+    if !q0x.is_finite() || !q0y.is_finite() || !q1x.is_finite() || !q1y.is_finite() { return .None }
+    let bw: f32 = q1x - q0x
+    let bh: f32 = q1y - q0y
+    if !bw.is_finite() || !bh.is_finite() || !(bw > 0.0f32) || !(bh > 0.0f32) { return .None }
+    .Some(EmbPlace { sx, sy, tx, ty })
+}
+
+@derive(Copy)
+priv struct EmbTransform {
+    sx: f32
+    ky: f32
+    kx: f32
+    sy: f32
+    tx: f32
+    ty: f32
+}
+
+priv fn emb_invert(t: EmbTransform) -> Option<EmbTransform> {
+    let identity: bool = t.sx == 1.0f32 && t.ky == 0.0f32 && t.kx == 0.0f32
+        && t.sy == 1.0f32 && t.tx == 0.0f32 && t.ty == 0.0f32
+    if identity {
+        return .Some(t)
+    }
+    let has_scale: bool = t.sx != 1.0f32 || t.sy != 1.0f32
+    let has_skew: bool = t.kx != 0.0f32 || t.ky != 0.0f32
+    let has_translate: bool = t.tx != 0.0f32 || t.ty != 0.0f32
+    if !has_skew && (has_scale || has_translate) {
+        if has_scale {
+            let inv_x: f32 = 1.0f32 / t.sx
+            let inv_y: f32 = 1.0f32 / t.sy
+            let itx: f32 = -t.tx * inv_x
+            let ity: f32 = -t.ty * inv_y
+            return .Some(EmbTransform { sx: inv_x, ky: 0.0f32, kx: 0.0f32, sy: inv_y, tx: itx, ty: ity })
+        }
+        return .Some(EmbTransform { sx: 1.0f32, ky: 0.0f32, kx: 0.0f32, sy: 1.0f32, tx: -t.tx, ty: -t.ty })
+    }
+    let det: f64 = t.sx.to_f64() * t.sy.to_f64() - t.kx.to_f64() * t.ky.to_f64()
+    let detf: f32 = det.to_f32()
+    let tol: f64 = 5.960464477539063e-8f64 * 5.960464477539063e-8f64 * 5.960464477539063e-8f64
+    if std.f64.abs(detf.to_f64()) <= tol * 2.0f64 { return .None }
+    let inv_det: f64 = 1.0f64 / det
+    let sx: f32 = (t.sy.to_f64() * inv_det).to_f32()
+    let ky: f32 = (-t.ky.to_f64() * inv_det).to_f32()
+    let kx: f32 = (-t.kx.to_f64() * inv_det).to_f32()
+    let sy: f32 = (t.sx.to_f64() * inv_det).to_f32()
+    let dx: f64 = t.kx.to_f64() * t.ty.to_f64() - t.sy.to_f64() * t.tx.to_f64()
+    let dy: f64 = t.ky.to_f64() * t.tx.to_f64() - t.sx.to_f64() * t.ty.to_f64()
+    let tx: f32 = (dx * inv_det).to_f32()
+    let ty: f32 = (dy * inv_det).to_f32()
+    if !sx.is_finite() || !ky.is_finite() || !kx.is_finite() || !sy.is_finite()
+        || !tx.is_finite() || !ty.is_finite() {
+        return .None
+    }
+    .Some(EmbTransform { sx, ky, kx, sy, tx, ty })
+}
+
+@inline
+priv fn emb_ulp_sub(v: f32) -> f32 {
+    f32.from_bits(v.to_bits() - 1u32)
+}
+
+@inline
+priv fn emb_gather_index(coord: f32, limit_f: f32) -> i32 {
+    // gather_ix: clamp to [0, ulp_sub(limit)] then trunc_int as i32.
+    let hi: f32 = emb_ulp_sub(limit_f)
+    let v: f32 = coord
+    if !(v > 0.0f32) { v = 0.0f32 }
+    if v > hi { v = hi }
+    if !(v > 0.0f32) { 0i32 } else if v <= 2147483520.0f32 { v.to_i32() } else { 2147483647i32 }
+}
+
+@inline
+priv fn emb_f32_mad(f: f32, m: f32, a: f32) -> f32 { f * m + a }
+
+// tiny-skia highp Bicubic on a premultiplied RGBA8 raster.
+priv fn emb_sample_bicubic(
+    src: [u8], sw: f32, sh: f32, cx: f32, cy: f32,
+) -> (f32, f32, f32, f32) {
+    let factor: f32 = 1.0f32 / 255.0f32
+    let fx: f32 = (cx + 0.5f32) - std.f32.floor(cx + 0.5f32)
+    let fy: f32 = (cy + 0.5f32) - std.f32.floor(cy + 0.5f32)
+    let one: f32 = 1.0f32
+    let wx0: f32 = emb_bicubic_far(one - fx)
+    let wx1: f32 = emb_bicubic_near(one - fx)
+    let wx2: f32 = emb_bicubic_near(fx)
+    let wx3: f32 = emb_bicubic_far(fx)
+    let wy0: f32 = emb_bicubic_far(one - fy)
+    let wy1: f32 = emb_bicubic_near(one - fy)
+    let wy2: f32 = emb_bicubic_near(fy)
+    let wy3: f32 = emb_bicubic_far(fy)
+    let wx: [f32; 4] = [wx0, wx1, wx2, wx3]
+    let wy: [f32; 4] = [wy0, wy1, wy2, wy3]
+    let r: f32 = 0.0f32
+    let g: f32 = 0.0f32
+    let b: f32 = 0.0f32
+    let a: f32 = 0.0f32
+    let y: f32 = cy + (-1.5f32)
+    let j: u64 = 0u64
+    let swi: u64 = sw.to_u64()
+    while j < 4u64 {
+        let x: f32 = cx + (-1.5f32)
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let ix: i32 = emb_gather_index(x, sw)
+            let iy: i32 = emb_gather_index(y, sh)
+            let px_at: u64 = (iy.to_u64() * swi + ix.to_u64()) * 4u64
+            let rr: f32 = src[px_at].to_f32() * factor
+            let gg: f32 = src[px_at + 1u64].to_f32() * factor
+            let bb: f32 = src[px_at + 2u64].to_f32() * factor
+            let aa: f32 = src[px_at + 3u64].to_f32() * factor
+            let w: f32 = wx[i] * wy[j]
+            r = emb_f32_mad(w, rr, r)
+            g = emb_f32_mad(w, gg, g)
+            b = emb_f32_mad(w, bb, b)
+            a = emb_f32_mad(w, aa, a)
+            x = x + one
+            i += 1u64
+        }
+        y = y + one
+        j += 1u64
+    }
+    // Clamp0 then ClampA.
+    if !(r > 0.0f32) { r = 0.0f32 }
+    if !(g > 0.0f32) { g = 0.0f32 }
+    if !(b > 0.0f32) { b = 0.0f32 }
+    if !(a > 0.0f32) { a = 0.0f32 }
+    if r > 1.0f32 { r = 1.0f32 }
+    if g > 1.0f32 { g = 1.0f32 }
+    if b > 1.0f32 { b = 1.0f32 }
+    if a > 1.0f32 { a = 1.0f32 }
+    (r, g, b, a)
+}
+
+@inline
+priv fn emb_bicubic_near(t: f32) -> f32 {
+    let c1: f32 = -21.0f32 / 18.0f32
+    let c2: f32 = 27.0f32 / 18.0f32
+    let c3: f32 = 9.0f32 / 18.0f32
+    let c4: f32 = 1.0f32 / 18.0f32
+    emb_f32_mad(t, emb_f32_mad(t, emb_f32_mad(c1, t, c2), c3), c4)
+}
+
+@inline
+priv fn emb_bicubic_far(t: f32) -> f32 {
+    let c1: f32 = 7.0f32 / 18.0f32
+    let c2: f32 = -6.0f32 / 18.0f32
+    (t * t) * emb_f32_mad(c1, t, c2)
+}
+
+priv fn emb_sample_nearest(
+    src: [u8], sw: f32, sh: f32, cx: f32, cy: f32,
+) -> (f32, f32, f32, f32) {
+    let ix: i32 = emb_gather_index(cx, sw)
+    let iy: i32 = emb_gather_index(cy, sh)
+    let swi: u64 = sw.to_u64()
+    let at: u64 = (iy.to_u64() * swi + ix.to_u64()) * 4u64
+    emb_scaled_px(src, at)
+}
+
+@inline
+priv fn emb_blend_px(
+    mut pixels: Vec<u8>, idx: u64, sr_in: f32, sg_in: f32, sb_in: f32, sa_in: f32, cov: u8,
+) {
+    if cov == 0u8 { return }
+    let sr: f32 = sr_in
+    let sg: f32 = sg_in
+    let sb: f32 = sb_in
+    let sa: f32 = sa_in
+    if cov != 255u8 {
+        let cf: f32 = cov.to_f32() * (1.0f32 / 255.0f32)
+        sr = sr * cf
+        sg = sg * cf
+        sb = sb * cf
+        sa = sa * cf
+    }
+    let at: u64 = idx * 4u64
+    let (dr, dg, db, da) = emb_scaled_px(pixels.view_of(), at)
+    let inva: f32 = 1.0f32 - sa
+    pixels[at] = emb_unorm(dr * inva + sr)
+    pixels[at + 1u64] = emb_unorm(dg * inva + sg)
+    pixels[at + 2u64] = emb_unorm(db * inva + sb)
+    pixels[at + 3u64] = emb_unorm(da * inva + sa)
+}
+
+priv fn emb_paint_raster(
+    options: bqr.SvgOptions, q: bqr.QrCode, d: Dims, data: [u8], kind: EmbKind,
+    actual_w: f32, actual_h: f32, mut pixels: Vec<u8>, mut cov: Vec<u8>, mut embed: EmbedState,
+) {
+    let raster: EmbRaster = match emb_decode_raster(data, kind) {
+        .Some(r) => r,
+        .None => {
+            emb_notice(mut embed, .DecodeFailed)
+            return
+        }
+    }
+    let place: EmbPlace = match emb_place(options, q.size(), actual_w, actual_h, d.factor) {
+        .Some(p) => p,
+        .None => {
+            emb_notice(mut embed, .InvalidSize)
+            return
+        }
+    }
+    let width: u64 = d.width
+    let height: u64 = d.height
+    let sw: f32 = raster.w.to_f32()
+    let sh: f32 = raster.h.to_f32()
+    let t: EmbTransform = EmbTransform { sx: place.sx, ky: 0.0f32, kx: 0.0f32, sy: place.sy, tx: place.tx, ty: place.ty }
+    let is_identity: bool = t.sx == 1.0f32 && t.sy == 1.0f32 && t.tx == 0.0f32 && t.ty == 0.0f32
+    // Bounding box of filled pixels.
+    let x0: u64 = 0u64
+    let y0: u64 = 0u64
+    let x1: u64 = width
+    let y1: u64 = height
+    if is_identity {
+        // tiny-skia fill_rect identity branch: scan::fill_rect_aa with integer rect.
+        let rw_i: u64 = sw.to_u64()
+        let rh_i: u64 = sh.to_u64()
+        if rw_i > width { rw_i = width }
+        if rh_i > height { rh_i = height }
+        if rw_i == 0u64 || rh_i == 0u64 { return }
+        x0 = 0u64; y0 = 0u64; x1 = rw_i; y1 = rh_i
+        // Pattern quality becomes Nearest when its transform is identity.
+        let y: u64 = y0
+        while y < y1 {
+            let x: u64 = x0
+            while x < x1 {
+                let idx: u64 = y * width + x
+                let slack: f32 = x.to_f32() + 0.5f32
+                let slacy: f32 = y.to_f32() + 0.5f32
+                let c = emb_sample_nearest(raster.pixels.view_of(), sw, sh, slack, slacy)
+                emb_blend_px(mut pixels, idx, c.0, c.1, c.2, c.3, 255u8)
+                x += 1u64
+            }
+            y += 1u64
+        }
+        return
+    }
+    // Transform the four corners of the raster rect (fill_path path.transform).
+    let p0x: f32 = 0.0f32 * t.sx + t.tx
+    let p0y: f32 = 0.0f32 * t.sy + t.ty
+    let p1x: f32 = sw * t.sx + t.tx
+    let p1y: f32 = 0.0f32 * t.sy + t.ty
+    let p2x: f32 = sw * t.sx + t.tx
+    let p2y: f32 = sh * t.sy + t.ty
+    let p3x: f32 = 0.0f32 * t.sx + t.tx
+    let p3y: f32 = sh * t.sy + t.ty
+    if !p0x.is_finite() || !p0y.is_finite() || !p1x.is_finite() || !p1y.is_finite()
+        || !p2x.is_finite() || !p2y.is_finite() || !p3x.is_finite() || !p3y.is_finite() {
+        return
+    }
+    let minx: f32 = f32_min(f32_min(p0x, p1x), f32_min(p2x, p3x))
+    let maxx: f32 = f32_max(f32_max(p0x, p1x), f32_max(p2x, p3x))
+    let miny: f32 = f32_min(f32_min(p0y, p1y), f32_min(p2y, p3y))
+    let maxy: f32 = f32_max(f32_max(p0y, p1y), f32_max(p2y, p3y))
+    let maxf: f32 = 3.4028234e38f32 * 0.25f32
+    if !(minx >= -maxf && miny >= -maxf && maxx <= maxf && maxy <= maxf) { return }
+    // tiny-skia conservative bounds overflow guards (as in image_bg).
+    let bias: f64 = 0.5f64 + 1.5f64 / 64.0f64
+    let cix0: i32 = sat_i32_from_f64(std.f64.ceil(minx.to_f64() - bias))
+    let ciy0: i32 = sat_i32_from_f64(std.f64.ceil(miny.to_f64() - bias))
+    let cix1: i32 = sat_i32_from_f64(std.f64.floor(maxx.to_f64() + bias))
+    let ciy1: i32 = sat_i32_from_f64(std.f64.floor(maxy.to_f64() + bias))
+    if cix0 > cix1 || ciy0 > ciy1 { return }
+    let cw: i64 = cix1.to_i64() - cix0.to_i64()
+    let ch: i64 = ciy1.to_i64() - ciy0.to_i64()
+    if cw > 2147483647i64 || ch > 2147483647i64 { return }
+    let aa_mode: u8 = img_aa_mode(minx, miny, maxx, maxy, width, height)
+    if aa_mode == 0u8 { return }
+    let contained: bool = aa_mode == 1u8
+    let clip: Clip = Clip { left: 0.0f32, top: 0.0f32, right: width.to_f32(), bottom: height.to_f32() }
+    let edges: Vec<Edge> = Vec.new()
+    let corners: [Pt; 4] = [pt(p0x, p0y), pt(p1x, p1y), pt(p2x, p2y), pt(p3x, p3y)]
+    let ei: u64 = 0u64
+    while ei < 4u64 {
+        let j: u64 = if ei == 3u64 { 0u64 } else { ei + 1u64 }
+        let a: Pt = corners[ei]
+        let b: Pt = corners[j]
+        if contained {
+            match line_edge(a, b, 2i32) {
+                .Some(e) => edges.push(e),
+                .None => {}
+            }
+        } else {
+            clip_line_append(a, b, clip, mut edges)
+        }
+        ei += 1u64
+    }
+    clear_cov(mut cov)
+    scan_edges(mut edges, width, height, mut cov)
+    // Paint the clipped bounding box of the transformed rect.
+    let px0: u64 = if minx < 0.0f32 { 0u64 } else if minx >= width.to_f32() { width } else { std.f32.floor(minx).to_u64() }
+    let py0: u64 = if miny < 0.0f32 { 0u64 } else if miny >= height.to_f32() { height } else { std.f32.floor(miny).to_u64() }
+    let px1f: f32 = std.f32.ceil(maxx)
+    let py1f: f32 = std.f32.ceil(maxy)
+    let px1: u64 = if maxx <= 0.0f32 { 0u64 } else if px1f >= width.to_f32() { width } else { px1f.to_u64() }
+    let py1: u64 = if maxy <= 0.0f32 { 0u64 } else if py1f >= height.to_f32() { height } else { py1f.to_u64() }
+    if px0 >= px1 || py0 >= py1 { return }
+    // Resvg pattern samples through inverse transform; quality Nearest if
+    // the inverse is identity or a pure translate.
+    let inv: EmbTransform = match emb_invert(t) { .Some(v) => v, .None => return }
+    let inv_identity: bool = inv.sx == 1.0f32 && inv.sy == 1.0f32 && inv.tx == 0.0f32 && inv.ty == 0.0f32 && inv.kx == 0.0f32 && inv.ky == 0.0f32
+    let inv_translate: bool = inv.sx == 1.0f32 && inv.sy == 1.0f32 && inv.kx == 0.0f32 && inv.ky == 0.0f32 && (inv.tx != 0.0f32 || inv.ty != 0.0f32)
+    let nearest: bool = inv_identity || inv_translate
+    let src: [u8] = raster.pixels.view_of()
+    let y: u64 = py0
+    while y < py1 {
+        let xx: u64 = px0
+        while xx < px1 {
+            let idx: u64 = y * width + xx
+            let c: u8 = cov[idx]
+            if c != 0u8 {
+                let r: f32 = xx.to_f32() + 0.5f32
+                let g: f32 = y.to_f32() + 0.5f32
+                let tx: f32 = r
+                let ty: f32 = g
+                if !inv_identity {
+                    // transform stage: mad(r, sx, mad(g, kx, tx)), mad(r,ky,mad(g,sy,ty))
+                    tx = emb_f32_mad(r, inv.sx, emb_f32_mad(g, inv.kx, inv.tx))
+                    ty = emb_f32_mad(r, inv.ky, emb_f32_mad(g, inv.sy, inv.ty))
+                }
+                let s: (f32, f32, f32, f32) = if nearest {
+                    emb_sample_nearest(src, sw, sh, tx, ty)
+                } else {
+                    emb_sample_bicubic(src, sw, sh, tx, ty)
+                }
+                emb_blend_px(mut pixels, idx, s.0, s.1, s.2, s.3, c)
+            }
+            xx += 1u64
+        }
+        y += 1u64
+    }
+}
+
+priv fn emb_paint_svg(
+    data: [u8], meta: SvgMeta, options: bqr.SvgOptions, q: bqr.QrCode, d: Dims,
+    mut pixels: Vec<u8>, mut embed: EmbedState,
+) {
+    let place: EmbPlace = match emb_place(options, q.size(), meta.width, meta.height, d.factor) {
+        .Some(p) => p,
+        .None => {
+            emb_notice(mut embed, .InvalidSize)
+            return
+        }
+    }
+    emb_svg_paint(data, meta, place.sx, place.sy, place.tx, place.ty, d.width, d.height, mut pixels)
+}
+
+priv fn paint_embedded_image(
+    options: Options, q: bqr.QrCode, d: Dims, mut pixels: Vec<u8>, mut cov: Vec<u8>,
+    mut embed: EmbedState,
+) fails { Error } {
+    let href: str = match options.svg.image {
+        .Some(h) => h,
+        .None => return,
+    }
+    let resolved: EmbResolved = match emb_resolve(options, href, mut embed)? {
+        .Some(r) => r,
+        .None => return,
+    }
+    let actual_w: f32 = 0.0f32
+    let actual_h: f32 = 0.0f32
+    if resolved.kind is .Svg {
+        actual_w = resolved.meta.width
+        actual_h = resolved.meta.height
+    } else {
+        match emb_imagesize(resolved.data.view_of()) {
+            .Some(dim) => {
+                let w: u32 = dim.0
+                let h: u32 = dim.1
+                if w == 0u32 || h == 0u32 {
+                    emb_notice(mut embed, .InvalidSize)
+                    return
+                }
+                let pix: u64 = w.to_u64() * h.to_u64()
+                if pix > MAX_IMAGE_PIXELS {
+                    emb_notice(mut embed, .PixelLimit)
+                    return
+                }
+                actual_w = w.to_f32()
+                actual_h = h.to_f32()
+                if !(actual_w > 0.0f32) || !(actual_h > 0.0f32)
+                    || !actual_w.is_finite() || !actual_h.is_finite() {
+                    emb_notice(mut embed, .InvalidSize)
+                    return
+                }
+            }
+            .None => {
+                emb_notice(mut embed, .InvalidSize)
+                return
+            }
+        }
+    }
+    if resolved.kind is .Svg {
+        emb_paint_svg(resolved.data.view_of(), resolved.meta, options.svg, q, d, mut pixels, mut embed)
+    } else {
+        emb_paint_raster(options.svg, q, d, resolved.data.view_of(), resolved.kind,
+            actual_w, actual_h, mut pixels, mut cov, mut embed)
+    }
+}
+
+pub fn to_pixmap_report(q: bqr.QrCode, options: Options) -> PixmapReport fails { Error } {
+    let d: Dims = compute_dims(q, options)?
+    let layers: Vec<Layer> = build_layers(options.svg)?
+    let bg_col: Option<Rgba> = parse_fill(options.svg.background_color.to_str())
+    let bg: Premul = match bg_col {
+        .Some(c) => premul_of(c),
+        .None => Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 },
+    }
+    let embed: EmbedState = EmbedState {}
+    let px: Vec<u8> = render_premult(q, options, d, layers.view_of(), bg, mut embed)?
+    demultiply_in_place(mut px)
+    PixmapReport {
+        pixmap: Pixmap { width: d.width, height: d.height, pixels: move px },
+        notices: move embed.notices,
+    }
+}
+
+pub fn to_png_report(q: bqr.QrCode, options: Options) -> PngReport fails { Error } {
+    let d: Dims = compute_dims(q, options)?
+    let layers: Vec<Layer> = build_layers(options.svg)?
+    let bg_col: Option<Rgba> = parse_fill(options.svg.background_color.to_str())
+    let embed: EmbedState = EmbedState {}
+    if palette_ready(layers.view_of()) && options.svg.image is .None {
+        let bg_pre: Premul = match bg_col {
+            .Some(c) => premul_of(c),
+            .None => Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 },
+        }
+        let bg_out: Rgba = demultiply(bg_pre)
+        let fg_out: Rgba = match last_painted(layers.view_of()) {
+            .Some(c) => c,
+            .None => bg_out,
+        }
+        let has_fg: bool = last_painted(layers.view_of()).is_some()
+        let bits: Vec<u8> = build_palette_bits(q, options.svg.margin, d.factor, d.width, d.height, has_fg)
+        let row_bytes: u64 = (d.width + 7u64) / 8u64
+        let palette: [u8; 6] = [bg_out.r, bg_out.g, bg_out.b, fg_out.r, fg_out.g, fg_out.b]
+        if bg_out.a == 255u8 && fg_out.a == 255u8 {
+            return PngReport { png: encode_indexed(d.width, d.height, bits.view_of(), row_bytes, palette, b""), notices: move embed.notices }
+        }
+        let trns: [u8; 2] = [bg_out.a, fg_out.a]
+        return PngReport { png: encode_indexed(d.width, d.height, bits.view_of(), row_bytes, palette, trns), notices: move embed.notices }
+    }
+    let bg: Premul = match bg_col {
+        .Some(c) => premul_of(c),
+        .None => Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 },
+    }
+    let px: Vec<u8> = render_premult(q, options, d, layers.view_of(), bg, mut embed)?
+    demultiply_in_place(mut px)
+    PngReport {
+        png: encode_rgba(move px, d.width, d.height),
+        notices: move embed.notices,
+    }
+}

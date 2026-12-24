@@ -1,0 +1,7 @@
+/// QR code encoder, module for module compatible with the Rust crate `fast_qr` 0.15.0.
+Package {
+    name: "bqr"
+    src: "."
+    version: "0.1.0"
+    caps: []
+}

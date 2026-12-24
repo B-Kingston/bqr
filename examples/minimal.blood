@@ -1,0 +1,9 @@
+namespace app.minimal
+
+pub fn main() -> u8 {
+    let code = match (try { bqr.encode(b"fast_qr bench", bqr.Options.default())? }) {
+        .Ok(code) => code,
+        .Err(_) => return 1u8,
+    }
+    std.u64.black_box(code.size()).to_u8() & 0u8
+}

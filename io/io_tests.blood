@@ -1,0 +1,67 @@
+namespace bqr.io
+
+test "terminal style defaults by platform and from env value" {
+    let default = TerminalStyle.detect()
+    if std.os.target() is .Windows {
+        assert default == .Ascii
+    } else {
+        assert default == .Unicode
+    }
+    assert TerminalStyle.from_env_value(.Some("ascii")) == .Ascii
+    assert TerminalStyle.from_env_value(.Some("unicode")) == .Unicode
+    assert TerminalStyle.from_env_value(.None) == default
+    assert TerminalStyle.from_env_value(.Some("")) == default
+    assert TerminalStyle.from_env_value(.Some("1")) == default
+    assert TerminalStyle.from_env_value(.Some("ASCII")) == default
+    assert TerminalStyle.from_env_value(.Some("other")) == default
+    assert TerminalStyle.from_env_value_or(.Some("other"), .Ascii) == .Ascii
+    assert TerminalStyle.from_env_value_or(.Some("other"), .Unicode) == .Unicode
+    assert TerminalStyle.from_env_value_or(.None, .Ascii) == .Ascii
+    assert TerminalStyle.from_env_value_or(.None, .Unicode) == .Unicode
+    assert TerminalStyle.from_env_value_or(.Some("ASCII"), .Ascii) == .Ascii
+}
+
+test "terminal_style reads FAST_QR_TERMINAL" {
+    let ascii_map: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "ascii"),
+    ])?
+    provide { std.sys.Env.Fixed(move ascii_map) } {
+        assert terminal_style() == .Ascii
+    }
+    let unicode_map: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "unicode"),
+    ])?
+    provide { std.sys.Env.Fixed(move unicode_map) } {
+        assert terminal_style() == .Unicode
+    }
+    let other_map: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "other"),
+    ])?
+    provide { std.sys.Env.Fixed(move other_map) } {
+        assert terminal_style() == TerminalStyle.detect()
+    }
+    provide { std.sys.Env.Empty } {
+        assert terminal_style() == TerminalStyle.detect()
+    }
+}
+
+test "write_text_file writes and replaces text" {
+    provide { std.sys.MemFs } {
+        write_text_file("/note.txt", "hello\nworld")?
+        assert std.sys.Fs.read_text("/note.txt")? == "hello\nworld"
+        write_text_file("/note.txt", "replaced")?
+        assert std.sys.Fs.read_text("/note.txt")? == "replaced"
+    }
+}
+
+test "write_text_file propagates IoError" {
+    provide { std.sys.Fs.Empty } {
+        let failed: bool = try {
+            let _ = write_text_file("/note.txt", "hello")?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert failed
+    }
+}

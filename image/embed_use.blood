@@ -1,0 +1,433 @@
+namespace bqr.image
+
+// Rewrites <use href="#symbol"> elements referencing a <symbol> with a viewBox
+// into explicit transformed groups, reproducing usvg's use/symbol viewport.
+// The official svg package renders <use> but does not apply symbol viewports.
+
+@derive(Copy)
+priv struct UseAttr {
+    name_s: u64
+    name_e: u64
+    val_s: u64
+    val_e: u64
+}
+
+priv struct UseSymbol {
+    id: str
+    has_vb: bool
+    vbx: f64
+    vby: f64
+    vbw: f64
+    vbh: f64
+    par_s: u64
+    par_e: u64
+    content_s: u64
+    content_e: u64
+}
+
+priv fn eu_name_eq(data: [u8], s: u64, e: u64, lit: str) -> bool {
+    let lb: [u8] = lit
+    if e - s != lb.len { return false }
+    let i: u64 = 0u64
+    while i < lb.len {
+        if data[s + i] != lb[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn eu_local_start(data: [u8], s: u64, e: u64) -> u64 {
+    let out = s
+    let i = s
+    while i < e {
+        if data[i] == ':' { out = i + 1u64 }
+        i += 1u64
+    }
+    out
+}
+
+// Finds the `>` ending a start tag at `lt`, respecting quoted values.
+// Returns (index after '>', self_closing).
+priv fn eu_tag_end(data: [u8], lt: u64) -> Option<(u64, bool)> {
+    let n: u64 = data.len()
+    let i = lt + 1u64
+    let q: u8 = 0u8
+    let last_non_ws: u8 = 0u8
+    while i < n {
+        let b = data[i]
+        if q != 0u8 {
+            if b == q { q = 0u8 }
+        } else if b == '"' || b == '\'' {
+            q = b
+            last_non_ws = b
+        } else if b == '>' {
+            return .Some((i + 1u64, last_non_ws == '/'))
+        } else if !emb_svg_ws(b) {
+            last_non_ws = b
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn eu_parse_attrs(data: [u8], after_name: u64, tag_after: u64) -> Vec<UseAttr> {
+    let out: Vec<UseAttr> = Vec.with_capacity<UseAttr>(8u64)
+    let end = tag_after - 1u64
+    let i = after_name
+    while i < end {
+        while i < end && emb_svg_ws(data[i]) { i += 1u64 }
+        if i >= end { break }
+        if data[i] == '/' { i += 1u64; continue }
+        if !emb_svg_name_start(data[i]) { break }
+        let ns = i
+        while i < end && emb_svg_name_char(data[i]) { i += 1u64 }
+        let ne = i
+        while i < end && emb_svg_ws(data[i]) { i += 1u64 }
+        if i >= end || data[i] != '=' { break }
+        i += 1u64
+        while i < end && emb_svg_ws(data[i]) { i += 1u64 }
+        if i >= end || (data[i] != '"' && data[i] != '\'') { break }
+        let q = data[i]
+        i += 1u64
+        let vs = i
+        while i < end && data[i] != q { i += 1u64 }
+        let ve = i
+        if i < end { i += 1u64 }
+        out.push(UseAttr { name_s: ns, name_e: ne, val_s: vs, val_e: ve })
+    }
+    out
+}
+
+priv fn eu_attr(nums: [UseAttr], data: [u8], want: str) -> Option<(u64, u64)> {
+    let i: u64 = 0u64
+    while i < nums.len() {
+        let a: UseAttr = nums[i]
+        let ls = eu_local_start(data, a.name_s, a.name_e)
+        let local: str = emb_span_str(data, ls, a.name_e)
+        if local == want { return .Some((a.val_s, a.val_e)) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn eu_len(data: [u8], span: Option<(u64, u64)>, ref_len: f64, def: f64) -> f64 {
+    let (vs, ve) = match span { .Some(v) => v, .None => return def }
+    let s: str = emb_span_str(data, vs, ve)
+    match emb_parse_length_attr(s) {
+        .Some(v) => {
+            if v.1 == 9u8 {
+                v.0 / 100.0f64 * ref_len
+            } else {
+                emb_convert_length(v.0, v.1).to_f64()
+            }
+        }
+        .None => def,
+    }
+}
+
+priv fn eu_aligned_f64(align: u8, x: f64, y: f64, w: f64, h: f64) -> (f64, f64) {
+    match align {
+        0u8 => (x, y),
+        1u8 => (x, y),
+        2u8 => (x + w / 2.0f64, y),
+        3u8 => (x + w, y),
+        4u8 => (x, y + h / 2.0f64),
+        5u8 => (x + w / 2.0f64, y + h / 2.0f64),
+        6u8 => (x + w, y + h / 2.0f64),
+        7u8 => (x, y + h),
+        8u8 => (x + w / 2.0f64, y + h),
+        _ => (x + w, y + h),
+    }
+}
+
+priv fn eu_viewbox_tf(
+    width: f64, height: f64,
+    vbx: f64, vby: f64, vbw: f64, vbh: f64,
+    align: u8, slice: bool,
+) -> svg.Transform {
+    if !(vbw > 0.0f64) || !(vbh > 0.0f64) || !(width > 0.0f64) || !(height > 0.0f64) {
+        return svg.tf_identity()
+    }
+    let sx0: f64 = width / vbw
+    let sy0: f64 = height / vbh
+    let sx = sx0
+    let sy = sy0
+    if align != 0u8 {
+        let sc: f64 = if slice { if sx0 > sy0 { sx0 } else { sy0 } } else { if sx0 < sy0 { sx0 } else { sy0 } }
+        sx = sc
+        sy = sc
+    }
+    let ax: f64 = -vbx * sx
+    let ay: f64 = -vby * sy
+    let aw: f64 = width - vbw * sx
+    let ah: f64 = height - vbh * sy
+    let (tx, ty) = eu_aligned_f64(align, ax, ay, aw, ah)
+    svg.Transform { a: sx, b: 0.0f64, c: 0.0f64, d: sy, e: tx, f: ty }
+}
+
+priv fn eu_find_close(data: [u8], from: u64, needle: [u8]) -> u64 {
+    let n: u64 = data.len()
+    std.bytes.find(data, from, n, needle)
+}
+
+priv fn eu_tag_head(data: [u8], lt: u64) -> Option<(u64, u64, u64, bool, u64)> {
+    let n: u64 = data.len()
+    let ns = lt + 1u64
+    let ne = ns
+    while ne < n && emb_svg_name_char(data[ne]) { ne += 1u64 }
+    match eu_tag_end(data, lt) {
+        .Some(v) => .Some((ns, ne, v.0, v.1, eu_local_start(data, ns, ne))),
+        .None => .None,
+    }
+}
+
+priv fn eu_collect_symbols(data: [u8]) -> Vec<UseSymbol> {
+    let syms: Vec<UseSymbol> = Vec.with_capacity<UseSymbol>(4u64)
+    let n: u64 = data.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = std.bytes.find_byte(data, i, n, '<')
+        if lt >= n { break }
+        if lt + 1u64 >= n { break }
+        let c1 = data[lt + 1u64]
+        if c1 == '!' {
+            if lt + 3u64 < n && data[lt + 2u64] == '-' && data[lt + 3u64] == '-' {
+                let e = eu_find_close(data, lt + 4u64, b"-->")
+                i = if e >= n { n } else { e + 3u64 }
+                continue
+            }
+            if lt + 8u64 < n && eu_name_eq(data, lt + 2u64, lt + 9u64, "[CDATA[") {
+                let e = eu_find_close(data, lt + 9u64, b"]]>")
+                i = if e >= n { n } else { e + 3u64 }
+                continue
+            }
+            let e = eu_find_close(data, lt + 2u64, b">")
+            i = if e >= n { n } else { e + 1u64 }
+            continue
+        }
+        if c1 == '?' {
+            let e = eu_find_close(data, lt + 2u64, b"?>")
+            i = if e >= n { n } else { e + 2u64 }
+            continue
+        }
+        if c1 == '/' {
+            let e = eu_find_close(data, lt + 2u64, b">")
+            i = if e >= n { n } else { e + 1u64 }
+            continue
+        }
+        if !emb_svg_name_start(c1) { i = lt + 1u64; continue }
+        let (ns, ne, tag_after, self_close, ls) = match eu_tag_head(data, lt) {
+            .Some(v) => v,
+            .None => break,
+        }
+        if eu_name_eq(data, ls, ne, "symbol") {
+            let attrs: Vec<UseAttr> = eu_parse_attrs(data, ne, tag_after)
+            let id: str = match eu_attr(attrs.view_of(), data, "id") {
+                .Some(v) => emb_span_str(data, v.0, v.1),
+                .None => "",
+            }
+            let has_vb = false
+            let vbx = 0.0f64
+            let vby = 0.0f64
+            let vbw = 0.0f64
+            let vbh = 0.0f64
+            match eu_attr(attrs.view_of(), data, "viewBox") {
+                .Some(v) => {
+                    let vs: str = emb_span_str(data, v.0, v.1)
+                    match emb_parse_viewbox(vs) {
+                        .Some(b) => { vbx = b.0; vby = b.1; vbw = b.2; vbh = b.3; has_vb = true }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+            let par = eu_attr(attrs.view_of(), data, "preserveAspectRatio")
+            let par_s: u64 = if par is .Some(v) { v.0 } else { 0u64 }
+            let par_e: u64 = if par is .Some(v) { v.1 } else { 0u64 }
+            let cs = tag_after
+            let ce = tag_after
+            if self_close {
+                i = tag_after
+            } else {
+                let close = eu_find_close(data, tag_after, b"</symbol")
+                if close >= n { i = n; continue }
+                ce = close
+                let gt = eu_find_close(data, close + 8u64, b">")
+                i = if gt >= n { n } else { gt + 1u64 }
+            }
+            if id.len() > 0u64 {
+                syms.push(UseSymbol { id, has_vb, vbx, vby, vbw, vbh, par_s, par_e, content_s: cs, content_e: ce })
+            }
+            continue
+        }
+        i = tag_after
+    }
+    syms
+}
+
+priv fn eu_find_symbol(syms: [UseSymbol], id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < syms.len() {
+        if syms[i].id == id { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn eu_push_f64(mut out: Vec<u8>, x: f64) {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    out.push_bytes(std.bytes.of_str(s).view_of())
+}
+
+// Rewrites use/symbol viewports; returns the input unchanged when none match.
+priv fn emb_svg_prepare(data: [u8], ref_w: f64, ref_h: f64) -> Vec<u8> {
+    let n: u64 = data.len()
+    if n == 0u64 { return Vec.new<u8>() }
+    let has_use = eu_find_close(data, 0u64, b"<use") < n
+    let has_sym = eu_find_close(data, 0u64, b"<symbol") < n
+    if !has_use || !has_sym {
+        let copy: Vec<u8> = Vec.with_capacity<u8>(n)
+        copy.push_bytes(data)
+        return copy
+    }
+    let syms: Vec<UseSymbol> = eu_collect_symbols(data)
+    if syms.len() == 0u64 {
+        let copy: Vec<u8> = Vec.with_capacity<u8>(n)
+        copy.push_bytes(data)
+        return copy
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n + 256u64)
+    let i: u64 = 0u64
+    let copied = 0u64
+    while i < n {
+        let lt = std.bytes.find_byte(data, i, n, '<')
+        if lt >= n { break }
+        if lt > copied { out.push_bytes(data[copied..lt]) }
+        if lt + 1u64 >= n {
+            out.push_byte('<')
+            copied = lt + 1u64
+            i = copied
+            continue
+        }
+        let c1 = data[lt + 1u64]
+        if c1 == '!' {
+            if lt + 3u64 < n && data[lt + 2u64] == '-' && data[lt + 3u64] == '-' {
+                let e = eu_find_close(data, lt + 4u64, b"-->")
+                let end = if e >= n { n } else { e + 3u64 }
+                out.push_bytes(data[lt..end])
+                copied = end; i = end; continue
+            }
+            if lt + 8u64 < n && eu_name_eq(data, lt + 2u64, lt + 9u64, "[CDATA[") {
+                let e = eu_find_close(data, lt + 9u64, b"]]>")
+                let end = if e >= n { n } else { e + 3u64 }
+                out.push_bytes(data[lt..end])
+                copied = end; i = end; continue
+            }
+            let e = eu_find_close(data, lt + 2u64, b">")
+            let end = if e >= n { n } else { e + 1u64 }
+            out.push_bytes(data[lt..end])
+            copied = end; i = end; continue
+        }
+        if c1 == '?' {
+            let e = eu_find_close(data, lt + 2u64, b"?>")
+            let end = if e >= n { n } else { e + 2u64 }
+            out.push_bytes(data[lt..end])
+            copied = end; i = end; continue
+        }
+        if c1 == '/' {
+            let e = eu_find_close(data, lt + 2u64, b">")
+            let end = if e >= n { n } else { e + 1u64 }
+            out.push_bytes(data[lt..end])
+            copied = end; i = end; continue
+        }
+        if !emb_svg_name_start(c1) {
+            out.push_byte('<')
+            copied = lt + 1u64; i = copied; continue
+        }
+        let (ns, ne, tag_after, self_close, ls) = match eu_tag_head(data, lt) {
+            .Some(v) => v,
+            .None => break,
+        }
+        if eu_name_eq(data, ls, ne, "use") {
+            let attrs: Vec<UseAttr> = eu_parse_attrs(data, ne, tag_after)
+            let matched: Option<u64> = .None
+            match eu_attr(attrs.view_of(), data, "href") {
+                .Some(hv) => {
+                    let hs: str = emb_span_str(data, hv.0, hv.1)
+                    if hs.len() > 1u64 && hs.byte(0u64) == '#' {
+                        let id: str = hs[1u64..hs.len()]
+                        matched = eu_find_symbol(syms.view_of(), id)
+                    }
+                }
+                .None => {}
+            }
+            let si: u64 = match matched { .Some(v) => v, .None => {
+                out.push_bytes(data[lt..tag_after])
+                copied = tag_after; i = tag_after; continue
+            } }
+            if syms[si].has_vb {
+                let width: f64 = eu_len(data, eu_attr(attrs.view_of(), data, "width"), ref_w, ref_w)
+                let height: f64 = eu_len(data, eu_attr(attrs.view_of(), data, "height"), ref_h, ref_h)
+                let x: f64 = eu_len(data, eu_attr(attrs.view_of(), data, "x"), ref_w, 0.0f64)
+                let y: f64 = eu_len(data, eu_attr(attrs.view_of(), data, "y"), ref_h, 0.0f64)
+                let (align, slice): (u8, bool) = if syms[si].par_e > syms[si].par_s {
+                    emb_parse_aspect_ratio(data, syms[si].par_s, syms[si].par_e)
+                } else { (5u8, false) }
+                let vb_tf: svg.Transform = eu_viewbox_tf(width, height, syms[si].vbx, syms[si].vby, syms[si].vbw, syms[si].vbh, align, slice)
+                let xf_tf: svg.Transform = match eu_attr(attrs.view_of(), data, "transform") {
+                    .Some(tv) => svg.parse_transform(data, svg.Span { start: tv.0, end: tv.1 }),
+                    .None => svg.tf_identity(),
+                }
+                let wt: svg.Transform = svg.tf_mul(xf_tf, svg.tf_mul(svg.tf_translate(x, y), vb_tf))
+                out.push_bytes(b"<g")
+                let ai: u64 = 0u64
+                while ai < attrs.len() {
+                    let a: UseAttr = attrs[ai]
+                    let als = eu_local_start(data, a.name_s, a.name_e)
+                    let alocal: str = emb_span_str(data, als, a.name_e)
+                    if !(alocal == "href" || alocal == "x" || alocal == "y" || alocal == "width"
+                        || alocal == "height" || alocal == "transform") {
+                        if a.val_e < n && a.val_s <= n {
+                            let raw_s: u64 = a.name_s
+                            let raw_e: u64 = if a.val_e < n { a.val_e + 1u64 } else { a.val_e }
+                            out.push_byte(' ')
+                            out.push_bytes(data[raw_s..raw_e])
+                        }
+                    }
+                    ai += 1u64
+                }
+                if !wt.is_finite() {
+                    out.push_bytes(b" transform=\"matrix(1 0 0 1 0 0)\"")
+                } else {
+                    out.push_bytes(b" transform=\"matrix(")
+                    eu_push_f64(mut out, wt.a); out.push_byte(' ')
+                    eu_push_f64(mut out, wt.b); out.push_byte(' ')
+                    eu_push_f64(mut out, wt.c); out.push_byte(' ')
+                    eu_push_f64(mut out, wt.d); out.push_byte(' ')
+                    eu_push_f64(mut out, wt.e); out.push_byte(' ')
+                    eu_push_f64(mut out, wt.f)
+                    out.push_bytes(b")\"")
+                }
+                out.push_byte('>')
+                out.push_bytes(data[syms[si].content_s..syms[si].content_e])
+                out.push_bytes(b"</g>")
+                copied = tag_after
+                i = tag_after
+                if !self_close {
+                    let close = eu_find_close(data, tag_after, b"</use")
+                    if close < n {
+                        let gt = eu_find_close(data, close + 5u64, b">")
+                        if gt < n { copied = gt + 1u64; i = copied }
+                    }
+                }
+                continue
+            }
+        }
+        out.push_bytes(data[lt..tag_after])
+        copied = tag_after
+        i = tag_after
+    }
+    if copied < n { out.push_bytes(data[copied..n]) }
+    out
+}

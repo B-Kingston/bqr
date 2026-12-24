@@ -1,0 +1,72 @@
+namespace app.tests
+
+test "terminal example prints a code" {
+    let env: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
+        ("FAST_QR_TERMINAL", "unicode"),
+    ])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        assert app.terminal.main() == 0u8
+        assert std.sys.Stdio.Capture.stdout_bytes().len() > 100u64
+    }
+}
+
+test "svg example writes qr.svg" {
+    provide { std.sys.MemFs } {
+        assert app.svg.main() == 0u8
+        let svg = std.sys.Fs.read_text("qr.svg")?
+        assert svg.starts_with("<svg")
+    }
+}
+
+test "png logo example writes qr.png" {
+    let png: Vec<u8> = Vec.new()
+    provide { std.sys.MemFs } {
+        assert app.png_logo.main() == 0u8
+        png = std.sys.Fs.read("qr.png")?
+        assert png.len() > 100u64
+        assert png[0] == 137u8 && png[1] == 80u8
+        assert png[16] == 0u8 && png[17] == 0u8 && png[18] == 1u8 && png[19] == 114u8
+        assert png[20] == 0u8 && png[21] == 0u8 && png[22] == 1u8 && png[23] == 114u8
+    }
+    let ok: bool = provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.which("zbarimg", .BinaryOnly) is .Some(exe) {
+            let tmp = std.r#test.TempDir.with_prefix("bqr-png-example")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let path = std.r#test.TempDir.join(tmp, "qr.png")?
+            std.sys.Fs.write(path, png)?
+            let cmd = std.sys.command(exe)
+            std.sys.arg(mut cmd, "--quiet")
+            std.sys.arg(mut cmd, "--raw")
+            std.sys.arg(mut cmd, path)
+            let out = std.sys.Process.run_status(cmd)?
+            out.status is std.sys.Exit.Code { code: 0 } && out.stdout.contains("https://example.com/")
+        } else {
+            png.len() > 1000u64
+        }
+    }
+    assert ok
+}
+
+test "minimal example encodes one code" {
+    assert app.minimal.main() == 0u8
+}
+
+test "README and AGENTS examples are the example files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let readme: str = std.sys.Fs.read_text("README.md")?
+        let agents: str = std.sys.Fs.read_text("AGENTS.md")?
+        let terminal: str = std.sys.Fs.read_text("examples/terminal.blood")?
+        let svg: str = std.sys.Fs.read_text("examples/svg.blood")?
+        let png_logo: str = std.sys.Fs.read_text("examples/png_logo.blood")?
+        let sources: [str; 3] = [terminal, svg, png_logo]
+        let i: u64 = 0u64
+        while i < 3u64 {
+            let block: str = "```blood\n"
+            block.push(sources[i])
+            block.push("```")
+            assert readme.contains(block)
+            assert agents.contains(block)
+            i += 1u64
+        }
+    }
+}

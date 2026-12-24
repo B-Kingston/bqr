@@ -1,0 +1,136 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/encode.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// best_encoding maps to best_mode; the bit-vector payload tests drive encode_data(),
+// which writes the same mode indicator, character count and payload bits.
+// encode_data's trailing terminator/padding is beyond the checked prefixes.
+
+priv fn pq_best(input: [u8]) -> Mode { best_mode(input) }
+
+priv fn pq_encode_header(buf: [u8], input_len: u64, expected_mode: Mode) {
+    let res0: u64 = buf[0].to_u64()
+    let mode = match res0 >> 4u64 {
+        1u64 => Mode.Numeric,
+        2u64 => Mode.Alphanumeric,
+        4u64 => Mode.Byte,
+        _ => { assert false; Mode.Byte },
+    }
+    assert expected_mode == mode
+    let cci: u64 = cci_bits(0u64, mode)
+    let second_nb_bits: u64 = cci - 4u64
+    let first: u64 = (res0 & 0b1111u64) << second_nb_bits
+    let second_mask: u64 = (0xffu64 << (8u64 - second_nb_bits)) & 0xffu64
+    let second: u64 = (buf[1].to_u64() & second_mask) >> (8u64 - second_nb_bits)
+    assert first | second == input_len
+}
+
+test "best_encoding_numeric_0" {
+    assert pq_best(b"589492") == .Numeric
+}
+test "best_encoding_numeric_1" {
+    assert pq_best(b"95904409521090298052194059450950249521940") == .Numeric
+}
+test "best_encoding_alnum_0" {
+    assert pq_best(b"HELLO WORLD") == .Alphanumeric
+}
+test "best_encoding_alnum_1" {
+    assert pq_best(b"HELLO WORLD MY NAME IS ERWAN VIVIEN: THIS IS A TEST//////") == .Alphanumeric
+}
+test "best_encoding_byte_0" {
+    assert pq_best(b"589492h") == .Byte
+}
+test "best_encoding_byte_1" {
+    assert pq_best(b"HELLO WORLD!") == .Byte
+}
+test "best_encoding_byte_2" {
+    assert pq_best(b"HELLO WORLD MY NAME, IS ERWAN VIVIEN: THIS IS A TEST//////") == .Byte
+}
+
+test "encode_byte_1" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"Hello WORLD!"
+    encode_data(input, .Byte, 8u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 12u64, .Byte)
+    for i in 0..input.len() {
+        let b: u64 = input[i].to_u64()
+        assert (buf[1u64 + i].to_u64() & 0b111u64) == (b >> 4u64)
+        assert (buf[2u64 + i].to_u64() >> 4u64) == (b & 0b1111u64)
+    }
+}
+
+test "encode_alphanumeric_1" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"HELLO WORLD"
+    encode_data(input, .Alphanumeric, 9u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 11u64, .Alphanumeric)
+    let res: [u64; 64] = [0; 64]
+    for i in 0..64u64 { res[i] = buf[i].to_u64() }
+    assert (res[1] & 0b0000_0111) == ((17u64 * 45 + 14) >> 8)
+    assert (res[2] & 0b1111_1111) == ((17u64 * 45 + 14) & 255)
+    assert (res[3] & 0b1111_1111) == ((21u64 * 45 + 21) >> 3)
+    assert (res[4] & 0b1110_0000) == (((21u64 * 45 + 21) << 5) & 255)
+    assert (res[4] & 0b0001_1111) == ((24u64 * 45 + 36) >> 6)
+    assert (res[5] & 0b1111_1100) == (((24u64 * 45 + 36) << 2) & 255)
+    assert (res[5] & 0b0000_0011) == ((32u64 * 45 + 24) >> 9)
+    assert (res[6] & 0b1111_1111) == (((32u64 * 45 + 24) >> 1) & 255)
+    assert (res[7] & 0b1000_0000) == (((32u64 * 45 + 24) << 8) & 255)
+    assert (res[7] & 0b0111_1111) == ((27u64 * 45 + 21) >> 4)
+    assert (res[8] & 0b1111_0000) == (((27u64 * 45 + 21) << 4) & 255)
+    assert (res[8] & 0b0000_1111) == (13u64 >> 2)
+    assert (res[9] & 0b1100_0000) == ((13u64 << 6) & 255)
+}
+
+test "encode_numeric_1" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"5894"
+    encode_data(input, .Numeric, 10u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 4u64, .Numeric)
+    let res: [u64; 64] = [0; 64]
+    for i in 0..64u64 { res[i] = buf[i].to_u64() }
+    assert (res[1] & 0b0000_0011) == (589u64 >> 8)
+    assert (res[2] & 0b1111_1111) == (589u64 & 255)
+    assert (res[3] & 0b1111_0000) == ((4u64 << 4) & 255)
+}
+
+test "encode_numeric_2" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"58949"
+    encode_data(input, .Numeric, 10u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 5u64, .Numeric)
+    let res: [u64; 64] = [0; 64]
+    for i in 0..64u64 { res[i] = buf[i].to_u64() }
+    assert (res[1] & 0b0000_0011) == (589u64 >> 8)
+    assert (res[2] & 0b1111_1111) == (589u64 & 255)
+    assert (res[3] & 0b1111_1110) == ((49u64 << 1) & 255)
+}
+
+test "encode_numeric_3" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"589491"
+    encode_data(input, .Numeric, 10u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 6u64, .Numeric)
+    let res: [u64; 64] = [0; 64]
+    for i in 0..64u64 { res[i] = buf[i].to_u64() }
+    assert (res[1] & 0b0000_0011) == (589u64 >> 8)
+    assert (res[2] & 0b1111_1111) == (589u64 & 255)
+    assert (res[3] & 0b1111_1111) == ((491u64 >> 2) & 255)
+    assert (res[4] & 0b1100_0000) == ((491u64 << 6) & 255)
+}
+
+test "encode_numeric_4" {
+    let buf: [u8; 64] = [0; 64]
+    let input = b"200505150001"
+    encode_data(input, .Numeric, 10u64, 0u64, 64u64, mut buf)
+    pq_encode_header(buf, 12u64, .Numeric)
+    let res: [u64; 64] = [0; 64]
+    for i in 0..64u64 { res[i] = buf[i].to_u64() }
+    assert (res[1] & 0b0000_0011) == (200u64 >> 8)
+    assert (res[2] & 0b1111_1111) == (200u64 & 255)
+    assert (res[3] & 0b1111_1111) == ((505u64 >> 2) & 255)
+    assert (res[4] & 0b1100_0000) == ((505u64 << 6) & 255)
+    assert (res[4] & 0b0011_1111) == ((150u64 >> 4) & 255)
+    assert (res[5] & 0b1111_0000) == ((150u64 << 4) & 255)
+    assert (res[5] & 0b0000_1111) == (1u64 >> 6)
+    assert (res[6] & 0b1111_1100) == ((1u64 << 2) & 255)
+}

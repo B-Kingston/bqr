@@ -1,0 +1,304 @@
+namespace bqr
+
+// Terminal text in the two styles of `fast_qr`'s `helpers.rs`.
+// The Unicode style prints two module rows per text line.
+// Rows are encoded a few columns at a time through lookup tables into spare
+// capacity, and the exact byte length is computed once before writing.
+
+priv const TEXT_BLOCK: [u8; 3] = [0xE2, 0x96, 0x88]
+priv const TEXT_TOP: [u8; 3] = [0xE2, 0x96, 0x80]
+priv const TEXT_BOTTOM: [u8; 3] = [0xE2, 0x96, 0x84]
+priv const ASCII_LIGHT: [u8; 2] = b"##"
+priv const ASCII_DARK: [u8; 2] = b"  "
+
+/// Four-column Unicode chunks: top nibble in bits 0..3, bottom nibble in
+/// bits 4..7. Each index owns 12 bytes in `TEXT_CHUNK_BYTES` (`TEXT_CHUNK_LEN`
+/// bytes used, 4..12).
+priv const TEXT_CHUNK_BYTES: [u8; 3072] = text_build_chunk_bytes()
+priv const TEXT_CHUNK_LEN: [u8; 256] = text_build_chunk_len()
+
+priv fn text_build_chunk_len() -> [u8; 256] {
+    let lens: [u8; 256] = [0u8; 256]
+    let idx: u64 = 0
+    while idx < 256 {
+        let p: u64 = 0
+        let b: u64 = 0
+        while b < 4 {
+            let top: bool = ((idx >> b) & 1) != 0
+            let bottom: bool = ((idx >> (b + 4)) & 1) != 0
+            p += if top && bottom { 1 } else { 3 }
+            b += 1
+        }
+        lens[idx] = p.to_u8()
+        idx += 1
+    }
+    lens
+}
+
+priv fn text_build_chunk_bytes() -> [u8; 3072] {
+    let bytes: [u8; 3072] = [0u8; 3072]
+    let idx: u64 = 0
+    while idx < 256 {
+        let p: u64 = 0
+        let b: u64 = 0
+        while b < 4 {
+            let top: bool = ((idx >> b) & 1) != 0
+            let bottom: bool = ((idx >> (b + 4)) & 1) != 0
+            let off = idx * 12 + p
+            if top && bottom {
+                bytes[off] = ' '
+                p += 1
+            } else if top {
+                bytes[off] = 0xE2
+                bytes[off + 1] = 0x96
+                bytes[off + 2] = 0x84
+                p += 3
+            } else if bottom {
+                bytes[off] = 0xE2
+                bytes[off + 1] = 0x96
+                bytes[off + 2] = 0x80
+                p += 3
+            } else {
+                bytes[off] = 0xE2
+                bytes[off + 1] = 0x96
+                bytes[off + 2] = 0x88
+                p += 3
+            }
+            b += 1
+        }
+        idx += 1
+    }
+    bytes
+}
+
+/// Eight-column ASCII chunks: bit j is 1 for a dark module (two spaces) and
+/// 0 for a light one (two hashes). 16 bytes per index.
+priv const ASCII_CHUNKS: [u8; 4096] = text_build_ascii_chunks()
+
+priv fn text_build_ascii_chunks() -> [u8; 4096] {
+    let out: [u8; 4096] = [0u8; 4096]
+    let idx: u64 = 0
+    while idx < 256 {
+        let j: u64 = 0
+        while j < 8 {
+            let off = idx * 16 + j * 2
+            if ((idx >> j) & 1) != 0 {
+                out[off] = ' '
+                out[off + 1] = ' '
+            } else {
+                out[off] = '#'
+                out[off + 1] = '#'
+            }
+            j += 1
+        }
+        idx += 1
+    }
+    out
+}
+
+priv fn text_push_cells(mut w: std.bytes.SpareWriter, cell: [u8], count: u64) {
+    for _ in 0..count {
+        w.push_bytes(cell)
+    }
+}
+
+/// Count of columns where both rows are dark, within the symbol width.
+priv fn text_both_dark(q: QrCode, y1: u64, y2: u64) -> u64 {
+    let s = q.size()
+    let total: u64 = 0
+    let x: u64 = 0
+    for wi in 0..ROW_WORDS {
+        if x >= s { break }
+        let w = q.row_word(y1, wi) & q.row_word(y2, wi)
+        let rem = s - x
+        if rem >= 64 {
+            total += std.u64.popcount(w)
+            x += 64
+        } else {
+            let mask = (1u64 << rem) - 1
+            total += std.u64.popcount(w & mask)
+            x += rem
+        }
+    }
+    total
+}
+
+pub fn QrCode.to_text(q: QrCode) -> str {
+    let need = text_byte_len(q)
+    let out = std.bytes.Bytes.with_capacity(need)
+    let _ = out.write_spare(need) { mut w => text_write_unicode(q, mut w) }
+    out.into_str() ?? ""
+}
+
+/// Appends the Unicode half-block text (same bytes as `to_text`) to `out`.
+pub fn QrCode.to_text_into(q: QrCode, mut out: std.bytes.Bytes) {
+    let need = text_byte_len(q)
+    let _ = out.write_spare(need) { mut w => text_write_unicode(q, mut w) }
+}
+
+/// Exact byte length of `to_text`.
+priv fn text_byte_len(q: QrCode) -> u64 {
+    assert q.size() > 0
+    let s = q.size()
+    let total: u64 = 3 * (s + 2) + 1
+    let y: u64 = 0
+    while y + 1 < s {
+        let both = text_both_dark(q, y, y + 1)
+        total += 3 * s - 2 * both + 7
+        y += 2
+    }
+    total + 3 * s + 6
+}
+
+priv fn text_write_unicode(q: QrCode, mut w: std.bytes.SpareWriter) {
+    let s = q.size()
+    text_push_cells(mut w, TEXT_BOTTOM, s + 2)
+    w.push('\n')
+    let y: u64 = 0
+    while y + 1 < s {
+        w.push_bytes(TEXT_BLOCK)
+        text_pair_row(q, y, y + 1, mut w)
+        w.push_bytes(TEXT_BLOCK)
+        w.push('\n')
+        y += 2
+    }
+    w.push_bytes(TEXT_BLOCK)
+    text_last_row(q, s - 1, mut w)
+    w.push_bytes(TEXT_BLOCK)
+}
+
+/// Two module rows (top then bottom) as one Unicode half-block line, no margins.
+priv fn text_pair_row(q: QrCode, y1: u64, y2: u64, mut w: std.bytes.SpareWriter) {
+    let s = q.size()
+    let x: u64 = 0
+    for wi in 0..ROW_WORDS {
+        if x >= s { break }
+        let w1 = q.row_word(y1, wi)
+        let w2 = q.row_word(y2, wi)
+        let rem = s - x
+        let count = if rem >= 64 { 64 } else { rem }
+        let chunks = count / 4
+        let c: u64 = 0
+        while c < chunks {
+            let shift = c * 4
+            let idx = ((w1 >> shift) & 15) | (((w2 >> shift) & 15) << 4)
+            let len = TEXT_CHUNK_LEN[idx].to_u64()
+            let start = idx * 12
+            w.push_bytes(TEXT_CHUNK_BYTES[start..start + len])
+            c += 1
+        }
+        let b: u64 = chunks * 4
+        while b < count {
+            let top = ((w1 >> b) & 1) != 0
+            let bottom = ((w2 >> b) & 1) != 0
+            if top {
+                if bottom {
+                    w.push(' ')
+                } else {
+                    w.push_bytes(TEXT_BOTTOM)
+                }
+            } else {
+                if bottom {
+                    w.push_bytes(TEXT_TOP)
+                } else {
+                    w.push_bytes(TEXT_BLOCK)
+                }
+            }
+            b += 1
+        }
+        x += count
+    }
+}
+
+/// The last module row paired with a light row, no margins.
+priv fn text_last_row(q: QrCode, y: u64, mut w: std.bytes.SpareWriter) {
+    let s = q.size()
+    let x: u64 = 0
+    for wi in 0..ROW_WORDS {
+        if x >= s { break }
+        let word = q.row_word(y, wi)
+        let rem = s - x
+        let count = if rem >= 64 { 64 } else { rem }
+        let chunks = count / 4
+        let c: u64 = 0
+        while c < chunks {
+            let idx = (word >> (c * 4)) & 15
+            let start = idx * 12
+            w.push_bytes(TEXT_CHUNK_BYTES[start..start + 12])
+            c += 1
+        }
+        let b: u64 = chunks * 4
+        while b < count {
+            if ((word >> b) & 1) != 0 {
+                w.push_bytes(TEXT_BOTTOM)
+            } else {
+                w.push_bytes(TEXT_BLOCK)
+            }
+            b += 1
+        }
+        x += count
+    }
+}
+
+pub fn QrCode.to_ascii(q: QrCode) -> str {
+    let need = text_ascii_len(q)
+    let out = std.bytes.Bytes.with_capacity(need)
+    let _ = out.write_spare(need) { mut w => text_write_ascii(q, mut w) }
+    out.into_str() ?? ""
+}
+
+/// Appends the ASCII text (same bytes as `to_ascii`) to `out`.
+pub fn QrCode.to_ascii_into(q: QrCode, mut out: std.bytes.Bytes) {
+    let need = text_ascii_len(q)
+    let _ = out.write_spare(need) { mut w => text_write_ascii(q, mut w) }
+}
+
+/// Exact byte length of `to_ascii`.
+priv fn text_ascii_len(q: QrCode) -> u64 {
+    let s = q.size()
+    let w = 2 * (s + 2)
+    w * (s + 2) + (s + 1)
+}
+
+priv fn text_write_ascii(q: QrCode, mut w: std.bytes.SpareWriter) {
+    let s = q.size()
+    text_push_cells(mut w, ASCII_LIGHT, s + 2)
+    w.push('\n')
+    for y in 0..s {
+        w.push_bytes(ASCII_LIGHT)
+        text_ascii_row(q, y, mut w)
+        w.push_bytes(ASCII_LIGHT)
+        w.push('\n')
+    }
+    text_push_cells(mut w, ASCII_LIGHT, s + 2)
+}
+
+/// One module row in ASCII: two bytes per module, no margins.
+priv fn text_ascii_row(q: QrCode, y: u64, mut w: std.bytes.SpareWriter) {
+    let s = q.size()
+    let x: u64 = 0
+    for wi in 0..ROW_WORDS {
+        if x >= s { break }
+        let word = q.row_word(y, wi)
+        let rem = s - x
+        let count = if rem >= 64 { 64 } else { rem }
+        let chunks = count / 8
+        let c: u64 = 0
+        while c < chunks {
+            let idx = (word >> (c * 8)) & 255
+            let start = idx * 16
+            w.push_bytes(ASCII_CHUNKS[start..start + 16])
+            c += 1
+        }
+        let b: u64 = chunks * 8
+        while b < count {
+            if ((word >> b) & 1) != 0 {
+                w.push_bytes(ASCII_DARK)
+            } else {
+                w.push_bytes(ASCII_LIGHT)
+            }
+            b += 1
+        }
+        x += count
+    }
+}

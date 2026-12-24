@@ -1,0 +1,1091 @@
+namespace bqr
+
+priv fn splitmix_bit(seed: u64, x: u64, y: u64) -> bool {
+    let v: u64 = seed ^ x.wrapping_mul(0x9e3779b97f4a7c15) ^ y.wrapping_mul(0xc2b2ae3d27d4eb4f)
+    v ^= v >> 30u64
+    v = v.wrapping_mul(0xbf58476d1ce4e5b9)
+    v ^= v >> 27u64
+    v = v.wrapping_mul(0x94d049bb133111eb)
+    v ^= v >> 31u64
+    (v & 1u64) == 1u64
+}
+
+priv fn make_qr(move bits: Bits, size: u64) -> QrCode {
+    let version: Version = if size == 21u64 {
+        .V01
+    } else if size == 25u64 {
+        .V02
+    } else {
+        .V40
+    }
+    QrCode {
+        bits: bits,
+        size: size,
+        version: version,
+        ecl: .Q,
+        mask: .Checkerboard,
+        mode: .Byte,
+    }
+}
+
+priv fn empty_qr(size: u64) -> QrCode {
+    make_qr(move Bits { words: [0u64; 531] }, size)
+}
+
+priv fn full_qr(size: u64) -> QrCode {
+    let bits: Bits = Bits { words: [0u64; 531] }
+    let y: u64 = 0u64
+    while y < size {
+        let x: u64 = 0u64
+        while x < size {
+            bits.words[y * ROW_WORDS + x / 64u64] |= 1u64 << (x % 64u64)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    make_qr(move bits, size)
+}
+
+priv fn checker_qr(size: u64) -> QrCode {
+    let bits: Bits = Bits { words: [0u64; 531] }
+    let y: u64 = 0u64
+    while y < size {
+        let x: u64 = 0u64
+        while x < size {
+            if (x + y) % 2u64 == 0u64 {
+                bits.words[y * ROW_WORDS + x / 64u64] |= 1u64 << (x % 64u64)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    make_qr(move bits, size)
+}
+
+priv fn sparse_qr(size: u64, seed: u64) -> QrCode {
+    let bits: Bits = Bits { words: [0u64; 531] }
+    let y: u64 = 0u64
+    while y < size {
+        let x: u64 = 0u64
+        while x < size {
+            if (x * 3u64 + y * 5u64 + seed) % 11u64 < 3u64 {
+                bits.words[y * ROW_WORDS + x / 64u64] |= 1u64 << (x % 64u64)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    make_qr(move bits, size)
+}
+
+priv fn random_qr(size: u64, seed: u64) -> QrCode {
+    let bits: Bits = Bits { words: [0u64; 531] }
+    let y: u64 = 0u64
+    while y < size {
+        let x: u64 = 0u64
+        while x < size {
+            if splitmix_bit(seed, x, y) {
+                bits.words[y * ROW_WORDS + x / 64u64] |= 1u64 << (x % 64u64)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    make_qr(move bits, size)
+}
+
+priv fn custom_a(y: u64, x: u64, _m: Module) -> str {
+    let out: str = "M"
+    std.text.push_u64(mut out, x)
+    out.push(",")
+    std.text.push_u64(mut out, y)
+    if x % 2u64 == 0u64 {
+        out.push("h1v1h-1")
+    } else {
+        out.push("h1v.5h-1")
+    }
+    out
+}
+
+priv fn custom_b(y: u64, x: u64, _m: Module) -> str {
+    let out: str = "M"
+    std.text.push_u64(mut out, x)
+    out.push(".5,")
+    std.text.push_u64(mut out, y)
+    out.push("l.5,.5l-.5,.5z")
+    out
+}
+
+priv fn case_qr(c: u64) -> QrCode {
+    match c % 12u64 {
+        0u64 => random_qr(21u64, 101u64),
+        1u64 => random_qr(25u64, 202u64),
+        2u64 => empty_qr(21u64),
+        3u64 => full_qr(21u64),
+        4u64 => checker_qr(21u64),
+        5u64 => random_qr(21u64, 303u64),
+        6u64 => sparse_qr(25u64, 7u64),
+        7u64 => random_qr(25u64, 404u64),
+        8u64 => empty_qr(25u64),
+        9u64 => checker_qr(25u64),
+        10u64 => random_qr(21u64, 505u64),
+        _ => random_qr(177u64, 606u64),
+    }
+}
+
+priv fn case_options(c: u64) -> SvgOptions {
+    let margins: [u64; 16] = [
+        0u64, 1u64, 2u64, 4u64, 4u64, 7u64, 10u64, 13u64, 99u64, 250u64, 998u64, 999u64, 1000u64,
+        12345u64, 1_000_000u64, 18_446_744_073_709_551_615u64,
+    ]
+    let colors: [str; 10] = [
+        "#ffffff",
+        "#000000",
+        "#123456",
+        "#12345678",
+        "red\"/><script>",
+        "a&b",
+        "'",
+        "\"&<>",
+        "é&<",
+        "",
+    ]
+    let sizes: [f64; 12] = [
+        0.0, -0.0, 1.0, 2.5, 12.345, -3.75, 0.1, 0.30000000000000004, 1e20, 1e300, 0.005, 2.675,
+    ]
+    let gaps: [f64; 10] = [
+        -2.0, -0.5, 0.0, 0.25, 0.5, 1.25, 2.0, 3.141592653589793, 100.0, 1e15,
+    ]
+    let pxs: [f64; 11] = [
+        0.0, 1.0, -5.5, 100.0, 10.0, 0.1, 29.0, 33.5, -0.0, 1e15, 0.30000000000000004,
+    ]
+    let pys: [f64; 11] = [
+        0.0, 2.0, 3.25, 200.0, -10.0, 0.2, 29.0, 77.25, 1e9, -1e15, 12.5,
+    ]
+    let opts: SvgOptions = SvgOptions.default()
+    let opts: SvgOptions = opts
+        .with_margin(margins[((c * 7u64 + 3u64) % 16u64)])
+        .with_background_color(Color.from_text(colors[((c * 5u64 + 1u64) % 10u64)]))
+        .with_module_color(Color.from_text(colors[((c * 3u64 + 7u64) % 10u64)]))
+    let extra1: Color = Color.from_text(colors[((c * 11u64 + 2u64) % 10u64)])
+    let extra2: Color = Color.from_text(colors[((c * 13u64 + 6u64) % 10u64)])
+    let opts: SvgOptions = match c % 12u64 {
+        0u64 => opts,
+        1u64 => opts.with_shape(.Square),
+        2u64 => opts.with_shape(.Circle),
+        3u64 => opts.with_shape(.RoundedSquare),
+        4u64 => opts.with_shape(.Vertical),
+        5u64 => opts.with_shape(.Horizontal),
+        6u64 => opts.with_shape(.Diamond),
+        7u64 => opts.with_shape(.Square).with_shape_color(.Circle, move extra1),
+        8u64 => opts
+            .with_shape_color(.RoundedSquare, move extra1)
+            .with_shape(.Horizontal)
+            .with_shape_color(.Diamond, move extra2),
+        9u64 => opts.with_shape_color(Shape.Command(custom_a), move extra1),
+        10u64 => opts
+            .with_shape(.Square)
+            .with_shape(Shape.Command(custom_b))
+            .with_shape_color(.RoundedSquare, move extra1),
+        _ => opts
+            .with_shape(Shape.Command(custom_b))
+            .with_shape(.Circle)
+            .with_shape_color(.Vertical, move extra2),
+    }
+    let image: Option<str> = match c % 5u64 {
+        1u64 => .Some("https://x.com/a.png?a=1&b=\"2\"<'>"),
+        3u64 => .Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFUlEQVR4AWP4oyVDEhrGGkY1jGoAABACQhA+7XDPAAAAAElFTkSuQmCC"),
+        4u64 => if (c / 5u64) % 2u64 == 0u64 {
+            .Some("é&<>'\"")
+        } else {
+            .Some("")
+        },
+        _ => .None,
+    }
+    if image is .Some(href) {
+        let opts: SvgOptions = opts.with_image(href)
+        let opts: SvgOptions = opts
+            .with_image_background_color(Color.from_text(colors[((c * 17u64 + 4u64) % 10u64)]))
+            .with_image_background_shape(if c % 3u64 == 0u64 {
+                .Square
+            } else if c % 3u64 == 1u64 {
+                .Circle
+            } else {
+                .RoundedSquare
+            })
+        let ssel: u64 = (c * 5u64 + 2u64) % 13u64
+        let opts: SvgOptions = if ssel != 0u64 { opts.with_image_size(sizes[ssel - 1u64]) } else { opts }
+        let gsel: u64 = (c * 7u64 + 4u64) % 11u64
+        let opts: SvgOptions = if gsel != 0u64 { opts.with_image_gap(gaps[gsel - 1u64]) } else { opts }
+        let psel: u64 = (c * 11u64 + 6u64) % 12u64
+        if psel != 0u64 {
+            opts.with_image_position(pxs[psel - 1u64], pys[psel - 1u64])
+        } else {
+            opts
+        }
+    } else {
+        opts
+    }
+}
+
+// Real fast_qr 0.15.0 golden hashes, generated with a release build of the crate.
+// Each case uses the same case_qr(c) and case_options(c) generators as the Rust program.
+priv const GOLDEN_LEN: [u64; 210] = [
+    2893u64, 5804u64, 144u64, 21897u64, 4394u64, 3773u64, 6517u64, 12896u64, 579u64, 4313u64, 20464u64, 1055542u64, 3007u64, 7861u64, 307u64, 25345u64, 3965u64, 4653u64, 5403u64, 14711u64, 266u64, 4604u64, 25990u64, 1059970u64, 4060u64, 4148u64, 398u64, 16609u64, 4211u64, 6244u64, 5242u64, 16097u64, 299u64, 5846u64, 16653u64, 1112845u64, 3396u64, 4360u64, 2806u64, 17453u64, 4781u64, 3813u64, 5620u64, 13106u64, 474u64, 7516u64, 17531u64, 1207352u64, 3192u64, 5780u64, 154u64, 24219u64, 4087u64, 4038u64, 6519u64, 12911u64, 634u64, 4147u64, 20717u64, 1055588u64, 3017u64, 7798u64, 144u64, 25626u64, 6322u64, 4649u64, 5337u64, 14526u64, 575u64, 4643u64, 25968u64, 1059908u64, 3864u64, 4417u64, 340u64, 16601u64, 4158u64, 6067u64, 5479u64, 16122u64, 266u64, 5818u64, 16552u64, 1113105u64, 3376u64, 4356u64, 349u64, 17281u64, 5034u64, 3793u64, 5630u64, 12888u64, 299u64, 7783u64, 17467u64, 1207332u64, 3060u64, 5608u64, 462u64, 21825u64, 4097u64, 3964u64, 6312u64, 15553u64, 482u64, 4166u64, 20672u64, 1055360u64, 3408u64, 7827u64, 154u64, 25551u64, 3775u64, 4914u64, 5349u64, 14541u64, 2866u64, 4347u64, 26244u64, 1059916u64, 3874u64, 4494u64, 148u64, 16862u64, 4068u64, 6063u64, 5445u64, 15900u64, 585u64, 8093u64, 16530u64, 1113089u64, 3217u64, 4624u64, 460u64, 17273u64, 5024u64, 3612u64, 5871u64, 12885u64, 266u64, 7754u64, 17362u64, 1207600u64, 3060u64, 5604u64, 340u64, 21653u64, 4350u64, 3950u64, 6322u64, 13109u64, 307u64, 4473u64, 20606u64, 1055340u64, 3186u64, 7600u64, 465u64, 25521u64, 3785u64, 4844u64, 5152u64, 14817u64, 499u64, 4366u64, 26144u64, 1059730u64, 6505u64, 4380u64, 158u64, 16821u64, 3901u64, 6474u64, 5373u64, 15915u64, 541u64, 5557u64, 16774u64, 1113035u64, 3227u64, 6942u64, 156u64, 17533u64, 4962u64, 3608u64, 5951u64, 12689u64, 581u64, 7670u64, 17340u64, 1207578u64, 2883u64, 5884u64, 2688u64, 21645u64, 4282u64, 3777u64, 6569u64, 13221u64, 274u64, 4366u64, 20486u64, 1055604u64, 3155u64, 7596u64, 352u64, 25353u64, 4098u64, 4820u64,
+]
+
+priv const GOLDEN_HASH: [str; 210] = [
+    "e1f49e2f12c1258dd2d76cc03bb6481c3ffe98064fe4a6ad06494a3ebeeba46f", "42abfa6a809111b0bd0c5077b2f22c9d02183d52c42e10f18fbd7bfd82ecbfd3", "51e5b379619bac9195e0a74c77a3a5165d244b1076eb73532d868451d52874f7",
+    "af31fabfdab74c31687d2f26f47be0b2fdead57548d377a69b3d81f1065f6bf2", "1a7b5b50f0f644a762f21d913df0ad7bb4219c001e10eb2036b2b02984152d98", "e5fbb9869cc3c0014afcc70408c7c0e90802b6a9a082ae02bc772f16fd5508d1",
+    "1c70d3c2c20ceb4793ef3c7423591f9562e61053b65504bcb3ad737bb880270e", "88ae35dc0d7ea663e4b97619914ac1460c40beb5469fe7c9be2d56f9f784fd3d", "bd02ef35216e5c7fc35b20f2e522acfc5238191483b1d617dd093ccf23dd5e44",
+    "0bb2ef3675568a732273a417feee91d76c2856013bddba6d8185fe0c1e149c12", "e6bd2df4a1c507eff8a507037cc13df580620f947f853c50ca330d5f64c59c7f", "0b23fc500a8aae58c868af5e7718a2e71818b286e414856c6c5bfedb55ae272c",
+    "46961eeb1633ed5ca72ca9f9c05f19a999d28e85d1e3ed35ce600a6137cb8b67", "b6ccff2638991a0b50bead46d05e5575d8bacd776e8d8e38740eb530d74a5ddb", "b27c0129fc686881385156ed3401ec148c6bc7f9951a36f780b9fc60189126e9",
+    "e6646e7bd4defb1f5c4dee3435ea80141156cf68f164e81d18bd514eb3959234", "b14599a366cf697df9579d8ecc02d9a838685e9fc3c633ec80e08e0512f6ec89", "ec79da752345a6a21998e14a0f67cd6607deedc56b11ea6bb9c32828c9fa37eb",
+    "84456f87fc2b7b55833f09febac254a779ac4f2191947cecca68a2ddaf582172", "3fc43cc0485ce83f6e8f73e5f8acd4332c4295a8f9728fc120b7a1919d768d85", "0074a3fbd3fbfe4e3c86f4266d6fc52934116e5b82410aca45d4abaeb92e1285",
+    "8d59d229d06e26b517b7262c64b86faec928eeb42dc26bd7a38feec65b2a6d0d", "866f430e097035d2cead4156c3b89adda835352374e9b0a349a62ff62470dce7", "796dea2ee3306d77f861bdbb6141c52b5431ba54b94ff47c21f4d1dff2166ecc",
+    "3284e198db3c6079107b06fc128153c830c4d65f352be87030bcf9ce84680b09", "eadc64a7f27ba976e7befe07cfa929c1fb88158dffdac0d42253750ea1dd7e59", "8827dabab9553c48bef608a224726122ba04d665698a4ebfe7f279ab781c278e",
+    "03a70ca7ae324844012f07a3423896aef98eee76260ebd1b7ad9814b0ced3d26", "f5ec07688e9cd03f4e12b0051e6e4eeab43156a2cb39d0d42f096a639967c6f5", "6b769b2e46f0f0ad41edfc9da044cf16b80480cf896f0b54005ca4b48d0ede89",
+    "d6fa5bcae25389947d9cf385c6f3cbfefcab265caf67df88791e970a47ad52e7", "aa2cbf34971fadc17c5cffec2a8d340a9a1ecc857c1b95ab2a7af0e8eb79fa82", "b1ca3d75d6d9732e1722aa56e7d8de74c8b06a0484326a9da0a6b31c6bb26013",
+    "8bbd7543a0b97d375a51c33ff919d567f6d410e2682c5cd3fcd289c3b309daa6", "9e7e04c735c6f160ca2862ea15b9f4d28a70956aba4a17b2e7a877a3cfeb486d", "26f7e308890c6d9c930e7bb9fa06deed43eb6b3b41a71767b6460ae7cabd29b3",
+    "4db8ab6d6dcace1d8be865e00e05ecb007be1f3dd0034e00f7976e9e080f29a8", "422b80140a23b4d354d203b3293f54249d3f1d951e312f9f739dbe2c1ddf9cf1", "8c064c653a64cdaccdcac04817e40e18bd45f158f323624da90af0ff19b02782",
+    "ff64e1277580282c098d27b0eb9861bcebcea821c579fb50bf046120504aeff0", "c1414ef15c0ff5f4e0ad60efc92ba7d59deff216fb64bf5fa11d3206a92513d3", "02aeef4e0915c239cac70bd46f03e773c87f1843f64fb491a11f0c6a9a3a6924",
+    "072ecb9e2300d53c87eb27648343f888ca16dbe4e0c0bc8daec35cd55fd75b98", "f67a98c1aa699d0f54f56f136d7d2ef8b777c56b8b2371ea915c72c823a35839", "f975dd4bf25c5d1ee399adc3206153b8c5c08c59a177000bc7bb148e1f390be5",
+    "8daa6fc27e01df6842772311ead874e85e7cab7a56be56b61c38e558a5c0d35e", "97e1450ea286d813b6f607082b370b1d23dd82ff33328b282926a362745e54d5", "ca53cd2c61a008770ed56999b24f590dbab4ffb4b6e5908cac776391a153b6ff",
+    "beb0eab1ed958630faf3498d72deed346ab12cf149e3fff9ba05c7b52eea5d0c", "25fb9475e9b87bf94ac36c1a140fff9831ef81dae4b3f1c482e4810f96944c80", "e0205fba64a30f569d123ef782b8420f5d1ed8cf2fa312562497e1ce1c7bafd2",
+    "e8ba7f9717f07b8451f2b034dd9b63b535e4929b32d065813579616aa7259a60", "db424be73f83dbed35e473be9399ed693d37e2eb27ea93756c98034bc30ca1dc", "af324a5b6df7fe7996c1d3b3488b8524cfbdd0bb6316dca78df817a3ea9c1426",
+    "556c4502b8555790bf544a50495a063131112b7bbf2b014a2d032591c759628e", "5f83b1b1ab10f899376a9ba71e36444c5fbd0bff4aee2dc6e67dd4785dbc0362", "943d77b976bbdee6a47ece0fb087dcb3dc7df0b11338bd8fd0c59f70667888ad",
+    "11cea27850793efdff5dde0fd7a932213225a4c8b5350996922d15b0b541bbf0", "01e0e26949cce00e2cfc2c2cfbcea2742f022c12287f26e011a9625848e925eb", "c7b7ef3e702e0b425b1327106ceaa9c85d0521b1efb0c7cc122a655ac62894b3",
+    "4c5ac0ef50355d7ee9afce882e1807e25ac6ddac4bfdbb03a406c2a1f166c7f1", "b2451d4dcf73b464361c0440d4c32ce1bd1d2f30229cfd3ca9ece283f36e0941", "264e52613e77d6350a4ef9bd88a1e2671fa4e692a7a01cdd58c65fbfba9db387",
+    "e407c47f600d27a7673d52738bbe7cb76e42d5ba8fd41bc600fe67c4be564ae7", "7d47ae580dcb6612c0360665e04e353a213d39a932ef857ec992c06748ba5522", "91ad66aa201439caf01a272663a726a80d1bc910e12cf46a3b7aebc0a156be2f",
+    "2dd39f12505e405d6f8701510a61ec747a56503df5601a1b63202b0db5548984", "69a6b68455c9d0bdd6056931a6a81e56f8fe85e6ae1c46a17653ed4d718b370f", "e7e3d79aafabe79809300fbb6f47f21fcc243a78a94f0dbfcf69346da943d3e9",
+    "131e4dff1b2360f47f6029203a9bc2113f701c3f2b4697da16723d9e4b7d82a9", "9e816a8b9d4abe8fdc589da1761871e811d6442a11da83231de64e5443f0739a", "45b6d90cd3d5f50a925275ee8ae98fdab3c42038a17d052d73c35153c0a3183a",
+    "ba1bcf76f2fafd7ed0c07419baecf76605007748b1e99250a12e9f9d3a4cee1b", "85d29be9a5b908bd3e573944a28ef01594e9a888f4e2c779da69585fb67d5a28", "47a4ffb1cf11d02b43f0969d8780dec13252e457523af7daea926eb982a0de34",
+    "fcf6a2f4687612e7abb1d38ad68eb838d7668fbedc27b6f8a21ad7c2d741a35f", "d28e137561e074aaa30ec653f4019553f481fafda914344869076d233cd5c4a7", "9508ca9e897967e732a28a39bbd3dca49801c238696c1cba6fb7446af32e7231",
+    "d8ca98c7f0aa0d361acd3664e4d67c404357926ab2fea7297f884f8a90800457", "aacb35d2ed90c55d9cace0af4e4befbe69f174fa89b0418d0d1422c633650c1d", "5a8c59fd03f8c8147bc5b7390561bfb9e9e35293fd4b73356db7b836dc4d0e50",
+    "d92e6186bb7e62e10e6ed96be78ec6773fba429c244c4f27a6ad91bc7613dbf5", "cc8c1b8c6c82aed0d518468e37fb77da30688b0f6a130c109cab64dad8162fab", "31da534ce40feef467c6329665217e5195c4442f8dde1f1dcb2d19191359eac5",
+    "e8cb5e2f7bfc6e6f5c6e74953cf43ca6b8c843216e1ee9282c96875a2c227e81", "87c8d8b4ba8ec1d9134de83669bb0cdac056f8d744509a0daf36396a11b0081f", "ffc1d7e778fe72c07240d2ecd1c23f3d60ef665876cab13952ebe21991bdfa5b",
+    "81c321b095dd9bb1d2b6e5ec916d0e81dd1a4391969633c11f2803a60077f141", "292021cd9743f179aa63a9318cede7b8221f46cc3d0ebd1e35b1ca130d3532ab", "cd7cc44316683d542e87c3e60a8523233d3ea3f8730fca16e74b5591389b0612",
+    "7cbb4aa1b05539cfc3026984df13ebf657907bfdb0d0d9c8602ce67523a20a40", "2fc89fa9cd800b98598938e9d6bf841945668ac8e3c6982007120ad4d1215579", "351828f2e70bf115cd2ec4ca2e8a231ec4755e1c57f88d8016381dc6d108c798",
+    "ff48dacc3deb56d0cb383195d901364477d4d554f7c894f28c569f4fbb7006c3", "f578086e991e417e1f907f86462f7f4a198563ebf23956aa8b981355c2025611", "48e404d7419d76f0f1a2526940702f8cb298d4ac4844f20b8ef70c490d690af1",
+    "564637112e10af5ff0d2d1557f8ca848c66e7a7146a884b079daf6c2d5012695", "c3881419d9233ade3953c134a208cee6f780c9747a594c2fd3eece95fbf0013b", "0c265364b7398a9a8ad940a85b1c93b9e2ca2107678a84474bf1327af147043b",
+    "5f08bf4f967289a1e66ac9196d384e0d2571da9bc1227ebd9c3102c713624cb1", "27a65deb7add5d4c5794342f128459f0b48bb4b1015f55b1004efb3a39703fb3", "71d220596bda13c98c126160bc6fefc07017d06c50eb6c5278ce938dcbf47366",
+    "879798f6e34c588211ae06d84356de3a4cff553a86360c2538377659f4225e22", "938594a6a26a480bd71a9c03e6ddee99138943d14144492895c26025011561e8", "45edacee910d1e7962a4fd75d17e4d39592369b2ac9c7f9daab4937581d8ed88",
+    "963bca72100a6f7030aadd21645ec195eac369550116c663fb09ea26243ca489", "b038b6a5d0c3c643d18c399c0e5b87246dc7379f54bd42071ab521e5913f35ad", "7927471599be19cdc95388acc5af78bb0a438f16b413785071c4e06fdc183ecb",
+    "2522738395ae1ff2a51c40381d1f66e4ede6d228ba965d54a955818616656fa8", "73127e500d60658fdcb0aae2e09be9730d67eca90cf6ff0abd7ca0837ed46b5a", "0dbe8f8921d3147d9bf6202165ba78993c7174400f3d0ab6a386aebc8a5f1614",
+    "4448d288b795e475abb529a1ce0c4b752dd371d5ee7f7b5e9f04eb0cfa456e47", "56a1d31fd17fb10c61dff3befefc08a9cf4724865ef5eefbc4946ce17234ae0b", "791e4ebbdde4ea37d0a8ac8d7c0648dac86af3b2bea157f09d5df4577af46120",
+    "8a33568ead1a0d5bcd0ccc0cf3743df48784ce9b93f90311e73fef030143a708", "413efd20da79007ca95010d93d136ca35fb63c9ca1f310a193c0bb2c864342f8", "3ee2206481b3b62b485ecd826175a58c775b34dc42d33639c8b8f1aa92e0d152",
+    "792201a05a7034e86b7a75949c70a65a18f82496f501cd467d4bd3d8a73cda76", "beda3c68e762af132701376a8775d9ff78a9bc802de70766c982e9ccb93277e7", "9b8e618b349f3743315de51e920d615cbf6f22c7886f21d63a1b96d4b1801acf",
+    "47a9507dab09b75a5d3b94640ee745e48e9a0b83165e56df67812c4c31f349e8", "cdd2d642427754b2bcf39dff88abb7139ea7dc586890f184b918c5137ae16c28", "3fc69980c0c077ba04e6b68718e491db46c1d71839cff5f73245d35f2aacae56",
+    "8a88e5374f98e2ca7d9f9025aa031c2f924730daf8b3d7af5c776774e9f4d4f0", "fa60c502a26d9d678c53430e11272907d57c5296d6703ae1f97163c1b7efe220", "eee4cdc1785592424796e71496c5285f11ca2d1a6fc1bd43dba193eb67bb1505",
+    "cf0bb5f81e1291ce17f71908e1463aa44c4112573782ba42e0501275995a6bca", "b80abe02f9dbcdad3b4a7b77621d3e153754b5b098dcf08d4c322bc51bd78371", "67570d958df73bfc4664699ed1d719247011558f38b2dca8d57f67adb3c5107b",
+    "134015c11ce8bcca1c4c5d06459288a77444cca21a335564a98856e4e4f606b9", "7694ec59528cbea67e9bf1194fdc9c990e2b25f6f01ecec4c9814d8865bac3c2", "c888fd2c351532a5fabfb48a565047d80bb965cd21c7c35417550444ef2eb65a",
+    "720ded62536f4c73cd41a7db735f272f2d34ab93a8d43c25a494164dd5fcf146", "b80c16f8b96b450394c71c89c3becbacaca90d3751ffb7262b5155acb2140d8f", "6aa501ddb3d98f912fa9d497bf26f5cfeb28f77d4b6f30afd4ee1e194b974902",
+    "fea9d479744a2469215062e1efd9bc87d7d5d1bfa2fd108a3a3ab0c23ed6e458", "da7c78b024faadcb0ef96f392e6ff3379991af04e2b883601304a4274ad7dd71", "ef827718fd24e335e9ac0930e940c120c9fcc85501b41ab178cc8b4c627af271",
+    "64e78a312846db831f0201ee383952e9eb64049276668ccbfb867ac52d1df296", "b00b10f981bb2978ccd504de32cc4832b4deac2ac8af9d51640613056556a394", "d2fc6c0ffd03fac74b9456f4ebdd191f3bb9d995881cd94359992d7d144607ff",
+    "ffba4913f75418e0f08c7c05608ea192cb3d7273d89b8422a8d3a434e6b0d8f3", "b22feaa95b3b2d299474754a632da4cb5c3b422da144c2f1b7b4436dba46873d", "509618342cbd92498fe4088cee946ca017edb0ef38f7ee0f7259f09322659cb8",
+    "752d587b7a2492a673d715b4f62cd13aab49b2fc914ff186a41b93a5c62d8a06", "4ff3d06064acaec645c332013f58c8bfe21ab1e538c12f8d9c6d2602d3788973", "e13955dbd71fa16657a62581ff3f27d301f3f47ae4d9363892aed1d846698d8e",
+    "0a9eb827b6c2dcc3423c24403779d35c0c9078e29295d0a577951f72dedaa51c", "9664e6d0d1a14ba2f1e1f5209d888496dab7002321855f1988861370a781d129", "acbf1d1c1dca29d54f17b8e477543a31d74fa1f7e20dfddcada29db71c12d912",
+    "1b491e54805d107ab3d9e48b8ca9505bbb6fd24b03949954198031dea22fc056", "84b3c6239200eb2b1e19c278792a04927fec39af51ffae6aae84479bcaaa8f32", "772f0d0b092844be7475c7e11ded1e629202efee582f30a0f9a2b5eca49f24c9",
+    "fe006bb4a1ef84b3d1d3a305c627547242788fde1d43d1d01143b80947fbe7b3", "d6c887009e5adc90d581f82930118b29ce2082038010aadecd8ba732cb784bfd", "8ac1ef971a0f791e855c9144923f61388bc3354eb6bcf25e4c4a7e8ccfe9edde",
+    "a4b1c8e861ce2437579b0407fd15d94ae2f602b9bc0e2b50900cd44137551208", "fc3bcf59604259fe8aa42b0c009a88b51c1ffab92208f074d06e5fccf89bfd09", "533ff44733e364e708a4ed51c1a820c8127492c83579a6b7d74f048cddac927b",
+    "51580cfb94553348bd489ebf9d16e3b9e1d227843d3b788d50b4f711282f22e7", "da63d88626c97e1e9b6390e4fb51ca1dffeb9e4d8b116e9b14891ee50cf2f237", "f7e0f2fde04d9c03113c67615c0e7b0943e7f8a45e6ebd52f56cc9d4cd617c95",
+    "7075da63217fe5a2071b3b9d4b1fabf26b568d8a332012e7e8c2d9fa6c9f06fe", "4c5349f82fe256089715d100bdacd71a3bd67371e51ab92a1ae6d2e954f30f7e", "23855927ebd6d0c4f9ece99ee1b01d5f1171cea16ac66e15f851d61daa88c1f0",
+    "c6d940336aa4d5f3ce66f393a0b2ba7b6d159e911873ae09e61d1b0643a698a6", "bd94b729810c8ff6c4a15e16f33f4715617a341111a3358408cd5f290ebc9b6b", "011bc968b9b0c648828aabccb9292f6c5a436f1cad694ce798f83274d8596acc",
+    "a1797ca5cd9c6f54247f1bef58dd9ed72b1ddf6acbd444d6ab71f7c7c9a8a05c", "38e0c3431594e42bf94aece5fd1ba003c2e117e2496f7e9360717de7e0eef7af", "59a461a28e35810dd0c15bfba488cf2d2ff679d36c19109eaae6a723ff3e8d95",
+    "eee83ebbbe9ee537c98e71c1bf802afafe0aefbd273a40c7992e5b511675e579", "ba8ec813753d05a5446ca52afe7a445ab97f8be30cfdf18cfa754614a27bea52", "432253409fd44d201bf52c4c37160be2c3710c78fff926af79a139cd0692beaf",
+    "2f97726dd37a689da36e61da84de84bc098b6d9253046cd3729c1be3ab3990ee", "5dbed42946e1a330acbf660e407a0c34fa5722811ca56e3362321e69f0a09a88", "53ce9e18c6cbac6e856bc9a1e57d8600b13adf8b97405342d5c2899de02bf0b3",
+    "c04502889794fd6e9490d1992414ca4ee03d12a72b9cfbf13ba79d5b4b05b8bc", "0e494dfac19c07624fe29451b3ec11071f8427689e8bda4e2753037c15945a10", "9f64b921143f3572810b040c0590be59e76b10275163be2a0fc0b360ea8da06e",
+    "31cc04c9a49179490b7a3c76072e34574ef4fba463b3755ac948857100fbd907", "7a6db77084486523277327c77cfdbf6d1bef10db1e4958e04a157579a354c9d8", "23fccb5a1ac7463a5a9495c58052730cae24a801cfaa23dff84395836b06e63d",
+    "ffa59cb873e7c6c4b9f93974b46bbfde05791993dde12f37173fec7ca1600f2f", "d46882bd1aa9929b17f49bc319a643dfb147b4833bc0a201b01331c2f3b59dc0", "0d7d8a9ff2e8a5af3a5946da1a96a9ec46f13d2621180039dbdab472de32a52b",
+    "593710359fcbb75b930dfdf3db1e16ddce1018c423ce81760c209d5d63b57e88", "d30a93bfdb8b1ac955ec54cd490d4757cc1b6d6f7f76b7556f15768896f68dc8", "0052fec445af608cec711b8e8c28d960c3790384ded32e3bb4db47ad9ac2d124",
+    "ea7c3d988bf984a97dd8533faf15c6619a6ebf8616dbf0634c13dc14a891ed3e", "997cc0fb7fcfd09f2d5e31ffaf805f15415a1df25b9471e9d3d186bdc239910b", "6477a5a82ad38d169bd940a059c8374cf7d3f4a65f78ec959d51b6d90ec07f11",
+    "6979a7481a9b4846ec808ab6fe5d6c7f0b05d3a9caf6c1997704ed9be642f17b", "ba106d31bb8a0c4b39429d5268386681f1fed6ee8a05294989856f4ee299351d", "a48b6f31dbfe1d0d23c6bf3f3187de39a31de3f58bce898e102f7a0ee24e5d21",
+    "ea2690e551990447c6fe927c0da6b59190f2ee55516717d8b4e515632f4cbcdb", "0ee429861b19a8dc77feee0840642ef2b87430eed528da55d03783063bf56ed8", "1eb445502b8ae2c7a21f4eac6b01f80dd12beffd5999765456622c228d9d463b",
+    "1deb6a67e4a6190018aef058fdd96c91ea84d616aaa81c16d2782b50c90081ac", "e6d9e506af92a0192e545b98c68c859a9b74df8cabbe468c52a1adfe41650460", "16f135650d922cad3736e9126afbe1fe3f2eb481216310965bcaaad647319f59",
+    "13139c564646047ad0b22e0441c801d43fc0f31f2c0aca8d8c2eafdd92aa47d1", "969bca6546a692b68e4704b088d19abb56ad54c0f1abe08e3c8e749c1d1336c2", "bd0ae3c213999d2f0d574ab57b9c7546afa150cc8d54d752c013be1308f76458",
+    "ff2d478b755f98a4b0bc47d2161aab2856486e69df23ea53b2f3543b8cdc5a90", "68920fce8c74c92694ce15f7d5f25fa202ea12407b249a162c66614f021f24fc", "4d307fe2155019d63f5594739e7059503043fd38f56c4b3740f8bd522a4eba01",
+    "c24f2c41602cb40ff2506e1640dfb7afc664a7af1004a402fa132ce2524b115e", "b443560145fbeaa49cb098b0d683d3888804f5ee2f1a99b22c080f0505271af4", "f81c5747d11963576a412d59ccdb0cbd386e82cccb128a06e5bf3b81a058fa7a",
+]
+
+priv fn assert_case_matches_fast_qr(c: u64) {
+    let svg: str = to_svg(case_qr(c), case_options(c))
+    assert svg.len() == GOLDEN_LEN[c]
+    assert std.enc.hex_32(std.crypto.sha256(svg)) == GOLDEN_HASH[c]
+}
+
+test "svg matches fast_qr full text for an empty family A matrix" {
+    let svg: str = to_svg(case_qr(2u64), case_options(2u64))
+    assert svg == r##"<svg viewBox="0 0 23 23" xmlns="http://www.w3.org/2000/svg"><rect width="23px" height="23px" fill="#000000"/><path d="" fill="#12345678"/></svg>"##
+}
+
+test "svg matches fast_qr for empty family A with another margin and colour" {
+    let svg: str = to_svg(case_qr(62u64), case_options(62u64))
+    assert svg.len() == 144u64
+    assert std.enc.hex_32(std.crypto.sha256(svg)) == GOLDEN_HASH[62u64]
+}
+
+test "svg golden option cases 0 to 14" {
+    let c: u64 = 0u64
+    while c < 15u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 15 to 29" {
+    let c: u64 = 15u64
+    while c < 30u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 30 to 44" {
+    let c: u64 = 30u64
+    while c < 45u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 45 to 59" {
+    let c: u64 = 45u64
+    while c < 60u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 60 to 74" {
+    let c: u64 = 60u64
+    while c < 75u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 75 to 89" {
+    let c: u64 = 75u64
+    while c < 90u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 90 to 104" {
+    let c: u64 = 90u64
+    while c < 105u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 105 to 119" {
+    let c: u64 = 105u64
+    while c < 120u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 120 to 134" {
+    let c: u64 = 120u64
+    while c < 135u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 135 to 149" {
+    let c: u64 = 135u64
+    while c < 150u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 150 to 164" {
+    let c: u64 = 150u64
+    while c < 165u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 165 to 179" {
+    let c: u64 = 165u64
+    while c < 180u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 180 to 194" {
+    let c: u64 = 180u64
+    while c < 195u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+test "svg golden option cases 195 to 209" {
+    let c: u64 = 195u64
+    while c < 210u64 {
+        assert_case_matches_fast_qr(c)
+        c += 1u64
+    }
+}
+
+// Edge-value image/margin cases generated from fast_qr 0.15.0 in release mode.
+priv const EDGE_LEN: [u64; 72] = [
+    2917u64, 4094u64, 7049u64, 12364u64, 8099u64, 10883u64, 6527u64, 4427u64, 3257u64, 9054u64, 22205u64, 11123u64, 4755u64, 6469u64, 3257u64, 5391u64, 8807u64, 37893u64, 4965u64, 3502u64, 6805u64, 3959u64, 7280u64, 15425u64, 8582u64, 4882u64, 5062u64, 7497u64, 6076u64, 10305u64, 6863u64, 8246u64, 4076u64, 5734u64, 9659u64, 10315u64, 4146u64, 6230u64, 11033u64, 6235u64, 6660u64, 15108u64, 2948u64, 2897u64, 7073u64, 12339u64, 8099u64, 12405u64, 6521u64, 4166u64, 4428u64, 7259u64, 22224u64, 11122u64, 4755u64, 7937u64, 3253u64, 5121u64, 10013u64, 37889u64, 4940u64, 3501u64, 6836u64, 5454u64, 6080u64, 15401u64, 9824u64, 3714u64, 5064u64, 7496u64, 6053u64, 11800u64,
+]
+priv const EDGE_HASH: [str; 72] = [
+    "3e6843c958e197944f18a6154ac8ad902a7156a88150867556c6719cbbd9e31c", "93ac3d82d61b6d789bf65d419fb1a6e46a7939a1f467db3590016d39aa5958e6", "a1cd9664422b38d0a5598e352e6cc09fa7f81c0dc96211bd82257ccca1efc399",
+    "b374fd77f7c3bbcbc3c6a0399401934c042303010ee2573df68f1901b9a29e8f", "6e1b3e0507bfa7a25a93851c30b31874730a836d78cd187507c228bb3e749fb1", "92e26b4e29c6315e9f5ca719c042f36a875f336c3d4b1d67567804fdcd7d83d7",
+    "ee40a2432ddedfae55e5c584e5319c62b268edd61fcf034d70badebb5cdcb011", "85db0dda279f374e5f43f32302d579eadd862934b7849b49a72531966ad9cd79", "840a772fd7a85ec914da02a2fef98f148db5a14ed4f909681b91e464e2276011",
+    "e7bb6f185c878086397633447c244e60b0444beaabb02874ef881a341ad2cf6a", "6b93865fe1220d557e7d48e8fbc03a45822b904b708688762d9c7dd219fb8535", "3a1957b20b611b4b1a2a7337fa638b86f49e20593fd49c2d11f8682458f82aaf",
+    "81c37bde63f9314ef4eb9f9417a4265688abe0caa6cd03b87aba8f3b3fdd3cf8", "71b7947161a8efc8a7daeafe69e50253354582eaa8a2d8fea4b04884bbd27dd0", "c4f4058a756e8bb78f6676fafacca6fa2663e351f5e0975d4091f93194faef4e",
+    "8f0325c02f8afda245104b1f0cadb1d10e184769282af97233f05c87d478d9cd", "c1c07a150c724961cf4d04045a8254f28a6a143f69f80f5e85a2cbdf85dde452", "48f983b65eb50aa81d3b4ad013cb4105bba9ca314861f8895db0f4a63c04f9c3",
+    "d1170d08e5cb62c8cc2b7f92de1d3db362c16da125a2f050547a787799d3fffc", "1ca2dc1fdda2e462935c1bbcd1e92f65d90a2bc64cbc926ae99cb99716e28577", "ece931f5198317ddc7e8d557ec1a9d2e5a91c88ddf21645433d7643f022aed46",
+    "4f37bc6f4c045e2d76ed6a4063c6dedee046807ba2d974169a83a57b2135a706", "4eef6b03930b131cd9f86b14193660856b35fca2019319b6abd87b3618daa78b", "3c914eabc798552f68cbb787253a8a9739c8fb605479472f366fe6dfe05167df",
+    "19bc2515b45d379e745d5a2a334a355d568339569b56cb4ddf6f695320ce21ab", "e06a1e64312c86edd68fdea6f1ead49dd8470c98f08b2d2b227220f7bb888f8e", "d9109a986a7cd7e654d8ea7a2b277b02361307bcd92bb1bd014b8edb511aba9c",
+    "fb39ebcbeab48082003dfe6b164610ff648ef8a79ec54e87bdb809f45b6117cd", "6e6f6b31616c083c81274bea28f4867c38f8ff025092552686d3c629bb036ffe", "a28f8408d9a62df2847627911927c7bb1ea10b62503f3818d779dd030d7c9035",
+    "9e9a7ff71846877cb58f0a904bbd5bdbe84f5968b975caf86718df5f244cc44b", "906300e4c9e3919aa7dcbfe5605a08344c6d424ad7a7a7f05d01b8625169253a", "e6b7a743748b28c0a91d52d0557d51eb4b60bbf4ee9aa913af59559f402df5f9",
+    "9acdad7fb0738406ad4fdca543dd710c7547c4f5b946408cc6efe0ec747ef9b7", "d5f45b54375af27eabcb514526de6416556e92931c8e480114deab96fb9343ec", "7d5a0e447da33b633b330f8ab6b8db50128113e120989ef59bf4b4a76ee84865",
+    "4f27a05294118a40281d5b273b3985a20f5fba630eeac2cd5e9f560be2b071d7", "caa6e274e011e529459ff78680769c1212d53579efe2afd719f24a0884426066", "8a48f5a24bf45efc86cd2a3478c78fd7805354237fbf26cae7baa65b8b632aad",
+    "f7cf2de58a34a2b7dfaf6be78e30573be3bde19a7c0921622519a8c0ce5e4160", "92c97ff2c8e0c9637f2198e809d20c6e8bf4e8ebb52a19afe8ec10f7617d4b83", "012718f1ea8e98f2f193017e6979969e13f2835a0534beb962eba74ece1ca38f",
+    "de44daaa403990c9bb6222d2ffa518e5873032007bcc2bd56c8c2b7e7d70f0eb", "1274cb9e768e3d0308f66932a7b980fc7b3c354835a98a46803a3c5f55b48e28", "f3406a3ef0a846a37af4b4ad9d545936fe32229f9b156d08135609c38ee79601",
+    "c2c97924faf44be552765d8dedb922c3940b48e191888409b181fd1b8f59124b", "340b1be9bf6b5040bbf1e4c6c8bcac2c4a2e234f3d2e6e8393d808c9ab1e01fc", "25c88de1ee94fbe567fbb010a7100f035b7a523cd8a73674ff28a67391da5c5e",
+    "2cea9e8667e0d3cc215e495d1f377c87d5b90f3842942e7f1bdc973422779603", "4d288dda2afe51cc418fb312c087f9fcb7b61e2080ac4ce3b82385bb9bb9356d", "31eab3b8fe2c39cedda8b9de55ada04391c626d1f18f9ed5f0e7a26ac773b9f1",
+    "f40f1ec0f638f5bad6724c654438e66a0e0d9a07cfb81b4ae8f347ddd3d9b1ea", "796c65856ba12b6b2699c2ae5d4d29354e8437cc359c26830a5b536aaf79cb18", "9b2b85364925ee44f0420417c80fc105cd4fdf951b975d5b14fbfabbc4164c2b",
+    "941b828166e2fdabf3c7ecf5e667272a06f7267a5e978391f7be15a6da12f0cf", "9530de1c4b13ea7bf67c63bfff786b602115daf19ab65458db40cd987d9983fb", "06c15ee98444b3dca4844a8b7f4ee370cde48f5111f3061b53d45e5306c673a3",
+    "bf1eff3d10d547b80d31b4f2a54a0d4cea2cff44fcedac675a4e91b0edb8befe", "f111a646b37902e848f26b642aa23db7bcee3f8ce7a3ddd29b8ee520fe53dafd", "79c7181eddb8949778abed66b98e3b4830b466e76f00be8cb9b50d0877c3bbbc",
+    "8549c1ca8a5b37c6f5b8ab41a025e877507dc6c08560f0388b104bc34f2051db", "e69f743126481b24ac171d2fbfe1c89b52d846a828abb5364d7e758356e5e364", "3e045c00cd80f087018bdd73b7bc8b760f02e70f4d17469bd4113c0daa8b9275",
+    "295a2247dc1ca79ac55f99512901056811566110a16bfd93dcc325a98be08faf", "5006fec79f07a147a163a808d159e14446c5a71f8c49c78c62571915e97ab6b1", "827bf9461e04db316178ab530dabcf084926668865a719db08e2a0e5dbac8e67",
+    "f99ba004088cfb8dd189db3111ab126d0333cf8dbf8ebb28875d9bda4ae3b26a", "35e31296aaad0e25e8b9768613f0854106e726fc13b4d0e782c95729cf138518", "d3f2a05252539bffd48aa2f86f677a493ed62b3f54a16ff1d35e95aceb66c7b5",
+    "93fedc39a5ea85e99a235ddb00d9a39909168a117ce5d3ee4bbd9caaaaeb2db2", "a955cdec1483f09451ec1e6a38999ab693a29cd5a3f7d6df77f2538db86c6f12", "28cbedde5a269c49842eedcc82b29e462e1249db1ac718231637c872dfeb31fc",
+
+]
+
+priv fn edge_options(e: u64) -> SvgOptions {
+    let margins: [u64; 6] = [4u64, 0u64, 18_446_744_073_709_551_615u64, 999u64, 123_456_789u64, 9_223_372_036_854_775_812u64]
+    let sizes: [f64; 13] = [
+        std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, -1e300, 1e-300, -0.0, 0.0,
+        1e19, -1e19, 2.675, 1.005, 0.005, 3.0,
+    ]
+    let gaps: [f64; 7] = [
+        std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, -1.5, 0.0, 0.1, 1e300,
+    ]
+    let pxs: [f64; 6] = [
+        std.f64.NAN, std.f64.NEG_INFINITY, -0.0, 1e300, 0.30000000000000004, 1e-300,
+    ]
+    let pys: [f64; 6] = [
+        std.f64.INFINITY, std.f64.NAN, 0.1, -1e300, 12.5, 1e-300,
+    ]
+    let bgs: [str; 4] = ["#000000", "'&\"<", "", "é"]
+    let fgs: [str; 4] = ["#ffffff", "a&b", "\"", "&é<"]
+    let opts: SvgOptions = SvgOptions.default()
+        .with_margin(margins[e % 6u64])
+        .with_background_color(Color.from_text(bgs[e % 4u64]))
+        .with_module_color(Color.from_text(fgs[((e * 3u64 + 1u64) % 4u64)]))
+    let opts: SvgOptions = match e % 7u64 {
+        0u64 => opts,
+        1u64 => opts.with_shape(.Square),
+        2u64 => opts.with_shape(.Circle),
+        3u64 => opts.with_shape(.RoundedSquare),
+        4u64 => opts.with_shape(.Vertical),
+        5u64 => opts.with_shape(.Horizontal),
+        _ => opts.with_shape(.Diamond),
+    }
+    let href: str = if e % 5u64 == 0u64 { "" } else { "a\"&<b>'" }
+    let opts: SvgOptions = opts.with_image(move href)
+        .with_image_background_color(Color.from_text(bgs[((e * 5u64 + 2u64) % 4u64)]))
+        .with_image_background_shape(if e % 3u64 == 0u64 {
+            .Square
+        } else if e % 3u64 == 1u64 {
+            .Circle
+        } else {
+            .RoundedSquare
+        })
+    let ss: u64 = (e * 5u64 + 1u64) % 14u64
+    let opts: SvgOptions = if ss != 0u64 { opts.with_image_size(sizes[ss - 1u64]) } else { opts }
+    let gs: u64 = (e * 3u64 + 2u64) % 8u64
+    let opts: SvgOptions = if gs != 0u64 { opts.with_image_gap(gaps[gs - 1u64]) } else { opts }
+    let ps: u64 = (e * 7u64 + 4u64) % 7u64
+    if ps != 0u64 {
+        opts.with_image_position(pxs[ps - 1u64], pys[ps - 1u64])
+    } else {
+        opts
+    }
+}
+
+priv fn assert_edge_matches_fast_qr(e: u64) {
+    let svg: str = to_svg(random_qr(21u64, 777u64), edge_options(e))
+    assert svg.len() == EDGE_LEN[e]
+    assert std.enc.hex_32(std.crypto.sha256(svg)) == EDGE_HASH[e]
+}
+
+test "svg edge image and margin cases 0 to 23 match fast_qr" {
+    let e: u64 = 0u64
+    while e < 24u64 {
+        assert_edge_matches_fast_qr(e)
+        e += 1u64
+    }
+}
+
+test "svg edge image and margin cases 24 to 47 match fast_qr" {
+    let e: u64 = 24u64
+    while e < 48u64 {
+        assert_edge_matches_fast_qr(e)
+        e += 1u64
+    }
+}
+
+test "svg edge image and margin cases 48 to 71 match fast_qr" {
+    let e: u64 = 48u64
+    while e < 72u64 {
+        assert_edge_matches_fast_qr(e)
+        e += 1u64
+    }
+}
+
+priv fn tiny_qr() -> QrCode {
+    let bits: Bits = Bits { words: [0u64; 531] }
+    bits.words[0] |= 1u64
+    bits.words[2u64 * ROW_WORDS + 0u64] |= 1u64 << 3u64
+    bits.words[20u64 * ROW_WORDS + 0u64] |= 1u64 << 20u64
+    make_qr(bits, 21u64)
+}
+
+// ---------------------------------------------------------------------------
+// Slow, obviously correct renderer used only by tests.
+
+priv fn slow_push_f64_2(mut out: str, x: f64) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(359u64)
+    push_f64_2_into(mut b, x)
+    let t: str = std.bytes.Bytes.into_str(move b) ?? ""
+    out.push(t)
+}
+
+priv fn slow_xml_escape(value: str) -> str {
+    let out: str = ""
+    let n: u64 = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = value.byte(i)
+        if b == '&' {
+            out.push("&amp;")
+        } else if b == '<' {
+            out.push("&lt;")
+        } else if b == '>' {
+            out.push("&gt;")
+        } else if b == '"' {
+            out.push("&quot;")
+        } else if b == '\'' {
+            out.push("&apos;")
+        } else {
+            let start: u64 = i
+            i += 1u64
+            while i < n && (value.byte(i) & 192u8) == 128u8 {
+                i += 1u64
+            }
+            let chunk: view str = value[start..i]
+            out.push(chunk)
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn slow_command(mut s: str, shape: Shape, x: u64, y: u64) {
+    match shape {
+        .Square => {
+            s.push("M")
+            std.text.push_u64(mut s, x)
+            s.push(",")
+            std.text.push_u64(mut s, y)
+            s.push("h1v1h-1")
+        }
+        .Circle => {
+            s.push("M")
+            std.text.push_u64(mut s, x + 1u64)
+            s.push(",")
+            std.text.push_u64(mut s, y)
+            s.push(".5a.5,.5 0 1,1 0,-.1")
+        }
+        .RoundedSquare => {
+            s.push("M")
+            std.text.push_u64(mut s, x)
+            s.push(".2,")
+            std.text.push_u64(mut s, y)
+            s.push(".2 ")
+            std.text.push_u64(mut s, x)
+            s.push(".8,")
+            std.text.push_u64(mut s, y)
+            s.push(".2 ")
+            std.text.push_u64(mut s, x)
+            s.push(".8,")
+            std.text.push_u64(mut s, y)
+            s.push(".8 ")
+            std.text.push_u64(mut s, x)
+            s.push(".2,")
+            std.text.push_u64(mut s, y)
+            s.push(".8z")
+        }
+        .Vertical => {
+            s.push("M")
+            std.text.push_u64(mut s, x)
+            s.push(".1,")
+            std.text.push_u64(mut s, y)
+            s.push("h.8v1h-.8")
+        }
+        .Horizontal => {
+            s.push("M")
+            std.text.push_u64(mut s, x)
+            s.push(",")
+            std.text.push_u64(mut s, y)
+            s.push(".1h1v.8h-1")
+        }
+        .Diamond => {
+            s.push("M")
+            std.text.push_u64(mut s, x)
+            s.push(".5,")
+            std.text.push_u64(mut s, y)
+            s.push("l.5,.5l-.5,.5l-.5,-.5z")
+        }
+        .Command(_) => {}
+    }
+}
+
+priv fn slow_rounded_command(mut s: str, x: u64, y: u64) {
+    s.push("M")
+    std.text.push_u64(mut s, x)
+    s.push(".2,")
+    std.text.push_u64(mut s, y)
+    s.push(".2 ")
+    std.text.push_u64(mut s, x)
+    s.push(".8,")
+    std.text.push_u64(mut s, y)
+    s.push(".2 ")
+    std.text.push_u64(mut s, x)
+    s.push(".8,")
+    std.text.push_u64(mut s, y)
+    s.push(".8 ")
+    std.text.push_u64(mut s, x)
+    s.push(".2,")
+    std.text.push_u64(mut s, y)
+    s.push(".8z")
+}
+
+priv fn slow_layer_color(options: SvgOptions, i: u64) -> str {
+    if options.shapes.get_view(i) is .Some(layer) {
+        if layer.color is .Some(c) {
+            return c.body.clone()
+        }
+    }
+    options.module_color.body.clone()
+}
+
+priv fn slow_suffix(mut s: str, shape: Shape, color: str) {
+    let escaped: str = slow_xml_escape(color)
+    if shape is .RoundedSquare {
+        s.push("\" stroke-width=\".3\" stroke-linejoin=\"round\" stroke=\"")
+        s.push(escaped)
+        s.push("\" fill=\"")
+        s.push(escaped)
+        s.push("\"/>")
+    } else if shape is .Square {
+        s.push("\" shape-rendering=\"crispEdges\" fill=\"")
+        s.push(escaped)
+        s.push("\"/>")
+    } else {
+        s.push("\" fill=\"")
+        s.push(escaped)
+        s.push("\"/>")
+    }
+}
+
+priv fn slow_to_svg(q: QrCode, options: SvgOptions) -> str {
+    let n: u64 = q.size
+    let count: u64 = layer_count(options)
+    let paths: Vec<str> = Vec.with_capacity(count)
+    let i: u64 = 0u64
+    while i < count {
+        let p: str = "<path d=\""
+        paths.push(move p)
+        i += 1u64
+    }
+    let y: u64 = 0u64
+    while y < n {
+        let cy: u64 = y.wrapping_add(options.margin)
+        let x: u64 = 0u64
+        while x < n {
+            let word: u64 = q.bits.words[y * ROW_WORDS + x / 64u64]
+            if ((word >> (x % 64u64)) & 1u64) != 0u64 {
+                let cx: u64 = x.wrapping_add(options.margin)
+                let cell: Module = q.module(y, x)
+                let li: u64 = 0u64
+                while li < count {
+                    let shape: Shape = layer_shape(options, li)
+                    match shape {
+                        .Command(f) => {
+                            let cmd: str = f(cy, cx, cell)
+                            paths[li].push(cmd)
+                        }
+                        .RoundedSquare => slow_rounded_command(mut paths[li], cx, cy),
+                        _ => slow_command(mut paths[li], shape, cx, cy),
+                    }
+                    li += 1u64
+                }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    i = 0u64
+    while i < count {
+        let shape: Shape = layer_shape(options, i)
+        let color: str = slow_layer_color(options, i)
+        slow_suffix(mut paths[i], shape, color)
+        i += 1u64
+    }
+    let out: str = ""
+    let width: u64 = options.margin.wrapping_mul(2u64).wrapping_add(n)
+    out.push("<svg viewBox=\"0 0 ")
+    std.text.push_u64(mut out, width)
+    out.push(" ")
+    std.text.push_u64(mut out, width)
+    out.push("\" xmlns=\"http://www.w3.org/2000/svg\">")
+    out.push("<rect width=\"")
+    std.text.push_u64(mut out, width)
+    out.push("px\" height=\"")
+    std.text.push_u64(mut out, width)
+    out.push("px\" fill=\"")
+    out.push(slow_xml_escape(options.background_color.body))
+    out.push("\"/>")
+    i = 0u64
+    while i < count {
+        out.push(paths[i])
+        i += 1u64
+    }
+    if options.image is .Some(_) {
+        let href: str = image_href(options).to_owned()
+        let bg: str = options.image_background_color.body.clone()
+        let (px, py, border_size, image_size): (f64, f64, f64, f64) = match image_geometry(options, n) {
+            .Some(g) => g,
+            .None => { assert false; (0.0, 0.0, 0.0, 0.0) },
+        }
+        out.push("<rect x=\"")
+        push_f64_display(mut out, px)
+        out.push("\" y=\"")
+        push_f64_display(mut out, py)
+        out.push("\" width=\"")
+        push_f64_display(mut out, border_size)
+        out.push("\" height=\"")
+        push_f64_display(mut out, border_size)
+        out.push("\" fill=\"")
+        out.push(slow_xml_escape(bg))
+        match options.image_background_shape {
+            .Square => out.push("\"/>"),
+            .Circle => out.push("\" rx=\"1000px\"/>"),
+            .RoundedSquare => out.push("\" rx=\"1px\"/>"),
+        }
+        let ix: f64 = px + (border_size - image_size) / 2.0
+        let iy: f64 = py + (border_size - image_size) / 2.0
+        out.push("<image x=\"")
+        slow_push_f64_2(mut out, ix)
+        out.push("\" y=\"")
+        slow_push_f64_2(mut out, iy)
+        out.push("\" width=\"")
+        slow_push_f64_2(mut out, image_size)
+        out.push("\" height=\"")
+        slow_push_f64_2(mut out, image_size)
+        out.push("\" href=\"")
+        out.push(slow_xml_escape(href))
+        out.push("\" />")
+    }
+    out.push("</svg>")
+    out
+}
+
+priv fn check_slow_case(c: u64) {
+    let q: QrCode = case_qr(c)
+    let o: SvgOptions = case_options(c)
+    assert slow_to_svg(q, o) == to_svg(q, o)
+}
+
+test "slow obvious renderer matches fast on random option cases 0 to 11" {
+    let c: u64 = 0u64
+    while c < 12u64 {
+        check_slow_case(c)
+        c += 1u64
+    }
+}
+
+test "slow obvious renderer matches fast on random option cases 12 to 23" {
+    let c: u64 = 12u64
+    while c < 24u64 {
+        check_slow_case(c)
+        c += 1u64
+    }
+}
+
+test "slow obvious renderer matches fast on random option cases 24 to 35" {
+    let c: u64 = 24u64
+    while c < 36u64 {
+        check_slow_case(c)
+        c += 1u64
+    }
+}
+
+test "slow obvious renderer matches fast on random option cases 36 to 47" {
+    let c: u64 = 36u64
+    while c < 48u64 {
+        check_slow_case(c)
+        c += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// to_svg_into, byte budgets and options defaults
+
+test "to_svg_into appends the exact bytes and returns their count" {
+    let q: QrCode = random_qr(25u64, 999u64)
+    let o: SvgOptions = SvgOptions.default()
+        .with_margin(7u64)
+        .with_shape(.RoundedSquare)
+        .with_image("x&y")
+        .with_image_background_shape(.Circle)
+        .with_image_size(4.25)
+    let want: str = to_svg(q, o)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = to_svg_into(q, o, mut b)
+    assert n == want.len()
+    let got: str = std.bytes.Bytes.into_str(move b) ?? ""
+    assert got == want
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_str("prefix:")
+    let n2: u64 = to_svg_into(q, o, mut b2)
+    let got2: str = std.bytes.Bytes.into_str(move b2) ?? ""
+    assert n2 == want.len()
+    assert got2 == std.text.concat("prefix:", want)
+}
+
+@budget(max_heap_allocs: 1)
+priv fn budget_to_svg(q: QrCode, o: SvgOptions) -> str {
+    to_svg(q, o)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_to_svg_into(q: QrCode, o: SvgOptions, mut out: std.bytes.Bytes) -> u64 {
+    to_svg_into(q, o, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_rgba(rgb: [u8; 4]) -> str {
+    rgba2hex(rgb)
+}
+
+test "built-in shapes allocate only the returned SVG string" {
+    let q: QrCode = random_qr(25u64, 42u64)
+    assert budget_to_svg(q, SvgOptions.default()).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.Square)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.Circle)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.RoundedSquare)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.Vertical)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.Horizontal)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_shape(.Diamond)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default()
+        .with_shape(.Square)
+        .with_shape_color(.RoundedSquare, Color.from_rgb(1u8, 2u8, 3u8))
+        .with_shape(.Diamond)
+        .with_margin(999u64)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default().with_margin(18_446_744_073_709_551_615u64)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default()
+        .with_image("https://x.com/a.png?a=1&b=\"2\"<'>")
+        .with_image_size(12.345)
+        .with_image_gap(0.1)
+        .with_image_position(1e15, -1e15)
+        .with_image_background_shape(.Circle)).len() > 0u64
+    assert budget_to_svg(q, SvgOptions.default()
+        .with_image("é&<>'\"")
+        .with_image_size(1e300)
+        .with_image_gap(std.f64.INFINITY)
+        .with_image_position(std.f64.NAN, -0.0)).len() > 0u64
+    assert budget_rgba([1u8, 2u8, 3u8, 4u8]) == "#01020304"
+}
+
+test "to_svg_into reserves nothing past a caller's ready buffer" {
+    let q: QrCode = random_qr(25u64, 77u64)
+    let o: SvgOptions = SvgOptions.default().with_shape(.RoundedSquare).with_image("x&y").with_image_size(4.0)
+    let want_len: u64 = to_svg(q, o).len()
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(want_len)
+    let n: u64 = budget_to_svg_into(q, o, mut b)
+    assert n == want_len
+    assert b.len() == want_len
+}
+
+test "SvgOptions defaults match SvgBuilder defaults" {
+    let o: SvgOptions = SvgOptions.default()
+    assert o.margin == 4u64
+    assert Color.text(o.module_color) == "#000000"
+    assert Color.text(o.background_color) == "#ffffff"
+    assert o.shapes.len() == 0u64
+    assert o.image is .None
+    assert Color.text(o.image_background_color) == "#ffffff"
+    assert o.image_background_shape is .Square
+    assert o.image_size is .None
+    assert o.image_gap is .None
+    assert o.image_position is .None
+}
+
+test "svg full text on tiny matrix default options" {
+    let svg: str = to_svg(tiny_qr(), SvgOptions.default())
+    assert svg == r###"<svg viewBox="0 0 29 29" xmlns="http://www.w3.org/2000/svg"><rect width="29px" height="29px" fill="#ffffff"/><path d="M4,4h1v1h-1M7,6h1v1h-1M24,24h1v1h-1" shape-rendering="crispEdges" fill="#000000"/></svg>"###
+}
+
+test "svg full text on tiny matrix square and rounded colour layers" {
+    let o: SvgOptions = SvgOptions.default()
+        .with_margin(1u64)
+        .with_background_color(Color.from_text("a&b"))
+        .with_module_color(Color.from_text("'x<"))
+        .with_shape(.Square)
+        .with_shape_color(.RoundedSquare, Color.from_text("\"&>"))
+    let svg: str = to_svg(tiny_qr(), o)
+    assert svg == r###"<svg viewBox="0 0 23 23" xmlns="http://www.w3.org/2000/svg"><rect width="23px" height="23px" fill="a&amp;b"/><path d="M1,1h1v1h-1M4,3h1v1h-1M21,21h1v1h-1" shape-rendering="crispEdges" fill="&apos;x&lt;"/><path d="M1.2,1.2 1.8,1.2 1.8,1.8 1.2,1.8zM4.2,3.2 4.8,3.2 4.8,3.8 4.2,3.8zM21.2,21.2 21.8,21.2 21.8,21.8 21.2,21.8z" stroke-width=".3" stroke-linejoin="round" stroke="&quot;&amp;&gt;" fill="&quot;&amp;&gt;"/></svg>"###
+}
+
+test "svg full text on tiny matrix circle and image" {
+    let o: SvgOptions = SvgOptions.default()
+        .with_margin(2u64)
+        .with_shape(.Circle)
+        .with_image("x&y")
+        .with_image_background_color(Color.from_text("'é\""))
+        .with_image_background_shape(.Circle)
+        .with_image_size(4.5)
+        .with_image_gap(0.25)
+        .with_image_position(12.345, -0.0)
+    let svg: str = to_svg(tiny_qr(), o)
+    assert svg == r###"<svg viewBox="0 0 25 25" xmlns="http://www.w3.org/2000/svg"><rect width="25px" height="25px" fill="#ffffff"/><path d="M3,2.5a.5,.5 0 1,1 0,-.1M6,4.5a.5,.5 0 1,1 0,-.1M23,22.5a.5,.5 0 1,1 0,-.1" fill="#000000"/><rect x="9.845" y="-2.5" width="5" height="5" fill="&apos;é&quot;" rx="1000px"/><image x="10.10" y="-2.25" width="4.50" height="4.50" href="x&amp;y" /></svg>"###
+}
+
+// Images at every version width 21..=177 (covering IMAGE_BORDER 0..=39).
+priv const SIZE_IMG_LEN: [u64; 40] = [
+    3108, 4224, 5692, 6822, 9000, 10575, 13222, 15954, 18779, 21186, 24320, 27018, 30835, 34077, 38039, 42090, 47275, 51594, 55990, 60268, 65655, 72868, 79827, 86006, 90204, 97613, 104015, 112545, 119580, 125914, 136192, 144755, 153070, 160272, 167542, 179127, 188330, 198296, 207355, 218692,
+]
+priv const SIZE_IMG_HASH: [str; 40] = [
+    "202f47fd60c34705182ecad44f24d20ba6447d753f4df070ab8652a15321423c", "8684815cd13a3170a1a4a2758610525f807caf3def621df55ab89fda4fb8bade", "71b3ccefc0abdab47e0655d95b096dc4b99225154c6753c78e5f8e199fec2fd6",
+    "55f93e2818041cce0e3f7f2133fd3b4fcc9d1b2773bef976fbe82570e34fd7f6", "e80c46b01740dad7238ef64bf4f33d393e1f5848ca1d75218699eee9c1c4d92d", "e160b8354cc4a990e4c0abbee35e8eb947e886f9ec848416bde074911d41d321",
+    "8435033946606747a33465dff924740e5f1a6729c283a9d2e0b948deec3de202", "45325be24508098b82375748260551005d288b63240bffb02f064b827c430781", "0df77fe11aaa56e2f4cf6882f01b523304f4f2bdd2f9e1a212c447212fbcf101",
+    "345d1b7b785f267a286e4164a63bfbdac615634ffbb9ef5cc56060e157aa912c", "b1b9ebe30b45406f43a4651f0483a7add686e0e1eb1aa39fb8c336533cea0ff5", "d63029bccb1ad9c6e17e6316640144226ca02be0bec62f89c2e0cfa7b33832a3",
+    "77b994151d49ac54286e3b9616ab9a6b9ac88e5dd2e008c8434f6c5d03a95bbb", "fccdd38a870bf9cd56aabe8364504128801920c13c733bd2f2b62487bba8d045", "861956180fc2de19c4676accff0d45c16ef3fcacb304998e8adf55e5e407d29c",
+    "9d5f4385744b6dc961010087a539665da96e8283cca1fb7d7368820004b659e5", "c9e6abd08bad4a645b52b4ee77333501befe17947cfcdaeca5db7e950ad13848", "4eb8a710be4b9d914715241411244e08f0ddd21a9a13ec6e17e41a66f5300097",
+    "96be11979cf36e60b5e63738ff09acc56321e6fbe35c53e299cc653843348803", "baccbc35fd36fc14b0976e61f7256e5755781366f36921f05348aa046a258f41", "977b4ffc327d37502fce87c19785ae7baad567dd82de51eea81b94728d76639a",
+    "55502dd39dcb41dd9d24306199cb1ffe6a58c8c6dce8e10cddc1eaa7bdab6367", "e324ca2d681a45e3415aa278c0e8f4f0ea8e400c1261c793821afe6e39caed06", "a8ada32f747e26271226ccd9c7899ea99e2b551d385cc0ea48e24afb95d9982b",
+    "4b2d22f54284960a8b9d9d0e00b8c52ef4bbd3c8e57ee3427822102bbe78b7d0", "e0d275af7f3398b6f8102c99ad607fafbf046967f9a4cb3c1e162bd9f945ce59", "15babb2f40fe6641bede6c57cd82665a95c119d19e11980899b3336057d94091",
+    "d0ebecfb3e41a09af5f133d0c7e8ede87bad7937c00d64836c0cb9ce2428ed3c", "4a463b0a1ef4edfa3fd39ac24404da6def9b572e822c08e3c28162c5db9c2e4f", "386ed69ec579d5981744fc9eb9d97ee0e59d3ff389992d68c1f0e3a923161dbe",
+    "a920a4695742d9ff37b95f0b61f9ef02f44befc83a63de42aacf0c3c829acc26", "2a3844b9b09873ba5463936f40fa5dbbb17518196cd6b6071e4a8ec26d79cfef", "2691ad5cbd069a32857111eb5c3a6aa27a305b3b60d9783128f507d0fdd39455",
+    "f447fb69537925ac28f81a09399b8c777016a2873cb326d3a0fc40d1cd1fa3cb", "d084761c619d793b2c95409c92b5c89a0342d0f73cd098b0f0f0c2ec6f140ea6", "a92b526867133b9672894c646ada775680459287dde1c0abf42e6f5bfd2f8d5b",
+    "7a6812bd3b9d23c9d696e3630d70758b987172b5e51a0a03e11c3b39832971a2", "1e08edc463f633405fcdfbc3dbc90fcaf8fe8caaf5f3db407f1ec0f061005477", "7b0eb1c131f8cd6f79a0f15c85f7aeb70bdd95ebdd7780d819fc6f9d90c26d55",
+    "692639f402cc78154344e66f00693278ed7d44e4320c57d57df780158f76829c",
+]
+
+priv fn size_image_options(i: u64) -> SvgOptions {
+    let shape: ImageBackgroundShape = if i % 3 == 0 { .Square } else if i % 3 == 1 { .Circle } else { .RoundedSquare }
+    SvgOptions.default()
+        .with_image("https://x.com/a.png?a=1&b=\"2\"<'>")
+        .with_image_background_shape(shape)
+}
+
+priv fn assert_size_image_matches_fast_qr(i: u64) {
+    let q = random_qr(21 + 4 * i, 1000 + i)
+    let svg = to_svg(q, size_image_options(i))
+    assert svg.len() == SIZE_IMG_LEN[i]
+    assert std.enc.hex_32(std.crypto.sha256(svg)) == SIZE_IMG_HASH[i]
+}
+
+test "images match fast_qr at all 40 sizes 0 to 19" {
+    let i: u64 = 0
+    while i < 20 {
+        assert_size_image_matches_fast_qr(i)
+        i += 1
+    }
+}
+
+test "images match fast_qr at all 40 sizes 20 to 39" {
+    let i: u64 = 20
+    while i < 40 {
+        assert_size_image_matches_fast_qr(i)
+        i += 1
+    }
+}
+
+test "four and five layers match fast_qr" {
+    let q = random_qr(25, 54321)
+    let o4 = SvgOptions.default()
+        .with_margin(3)
+        .with_shape(.Square)
+        .with_shape_color(.Circle, Color.from_text("a&b"))
+        .with_shape(.RoundedSquare)
+        .with_shape_color(.Diamond, Color.from_text("\"<é"))
+    let svg4 = to_svg(q, o4)
+    assert svg4.len() == 34662
+    assert std.enc.hex_32(std.crypto.sha256(svg4)) == "9c6a945957f99786324ea27332561899a90bc8c42b82f29ac53c8c1df15cd71c"
+    let o5 = SvgOptions.default()
+        .with_margin(2)
+        .with_background_color(Color.from_text("'&\""))
+        .with_shape_color(.Square, Color.from_text("#123456"))
+        .with_shape(.Circle)
+        .with_shape_color(.Vertical, Color.from_text("x"))
+        .with_shape(.Horizontal)
+        .with_shape_color(.Diamond, Color.from_text(""))
+    let svg5 = to_svg(q, o5)
+    assert svg5.len() == 32305
+    assert std.enc.hex_32(std.crypto.sha256(svg5)) == "e6208b5fcf519899103e2e586f9a3b65f10209336a1d2919ef78520d595f5d20"
+}
+
+priv fn mixed_custom_options() -> SvgOptions {
+    SvgOptions.default()
+        .with_margin(5)
+        .with_shape_color(.Horizontal, Color.from_text("h&"))
+        .with_shape(Shape.Command(custom_a))
+        .with_shape_color(.Diamond, Color.from_text("'d"))
+}
+
+test "Horizontal and Diamond with custom shape match fast_qr" {
+    let q = random_qr(29, 24680)
+    let svg = to_svg(q, mixed_custom_options())
+    assert svg.len() == 25902
+    assert std.enc.hex_32(std.crypto.sha256(svg)) == "c5a23a4487a2efc41c61539a58d6719956985be84ce6456d51e7aa3dec239382"
+}
+
+test "to_svg_into appends custom shape output exactly" {
+    let q = random_qr(29, 24680)
+    let o = mixed_custom_options()
+    let want = to_svg(q, o)
+    let buffer = std.bytes.Bytes.new()
+    let n = to_svg_into(q, o, mut buffer)
+    assert n == want.len()
+    assert n == 25902
+    let got = std.bytes.Bytes.into_str(move buffer) ?? ""
+    assert got == want
+    assert std.enc.hex_32(std.crypto.sha256(got)) == "c5a23a4487a2efc41c61539a58d6719956985be84ce6456d51e7aa3dec239382"
+}
+
+
+test "image_geometry returns None outside valid QR widths" {
+    let o: SvgOptions = SvgOptions.default()
+    let bad: [u64; 8] = [0u64, 1u64, 20u64, 22u64, 23u64, 180u64, 181u64, std.u64.MAX]
+    let i: u64 = 0u64
+    while i < bad.len() {
+        assert image_geometry(o, bad[i]) is .None
+        i += 1u64
+    }
+    let v: u64 = 21u64
+    while v <= 177u64 {
+        assert image_geometry(o, v) is .Some(_)
+        v += 4u64
+    }
+}

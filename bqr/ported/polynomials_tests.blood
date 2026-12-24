@@ -1,0 +1,403 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/polynomials.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Expected alpha-exponent tables and strings are copied verbatim from the source test.
+// fast_qr get_polynomial(version, ecl) returns alpha exponents; ours derives decimal
+// coefficients in generator_poly(), converted here through the same GF(256).
+
+priv const PQ_GEN_EXP: [[u8; 31]; 31] = [
+    [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 25u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 198u8, 199u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 75u8, 249u8, 78u8, 6u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 113u8, 164u8, 166u8, 119u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 166u8, 0u8, 134u8, 5u8, 176u8, 15u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 87u8, 229u8, 146u8, 149u8, 238u8, 102u8, 21u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 175u8, 238u8, 208u8, 249u8, 215u8, 252u8, 196u8, 28u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 95u8, 246u8, 137u8, 231u8, 235u8, 149u8, 11u8, 123u8, 36u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 251u8, 67u8, 46u8, 61u8, 118u8, 70u8, 64u8, 94u8, 32u8, 45u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 220u8, 192u8, 91u8, 194u8, 172u8, 177u8, 209u8, 116u8, 227u8, 10u8, 55u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 102u8, 43u8, 98u8, 121u8, 187u8, 113u8, 198u8, 143u8, 131u8, 87u8, 157u8, 66u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 74u8, 152u8, 176u8, 100u8, 86u8, 100u8, 106u8, 104u8, 130u8, 218u8, 206u8, 140u8, 78u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 199u8, 249u8, 155u8, 48u8, 190u8, 124u8, 218u8, 137u8, 216u8, 87u8, 207u8, 59u8, 22u8, 91u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 8u8, 183u8, 61u8, 91u8, 202u8, 37u8, 51u8, 58u8, 58u8, 237u8, 140u8, 124u8, 5u8, 99u8, 105u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 120u8, 104u8, 107u8, 109u8, 102u8, 161u8, 76u8, 3u8, 91u8, 191u8, 147u8, 169u8, 182u8, 194u8, 225u8, 120u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 43u8, 139u8, 206u8, 78u8, 43u8, 239u8, 123u8, 206u8, 214u8, 147u8, 24u8, 99u8, 150u8, 39u8, 243u8, 163u8, 136u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 215u8, 234u8, 158u8, 94u8, 184u8, 97u8, 118u8, 170u8, 79u8, 187u8, 152u8, 148u8, 252u8, 179u8, 5u8, 98u8, 96u8, 153u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 67u8, 3u8, 105u8, 153u8, 52u8, 90u8, 83u8, 17u8, 150u8, 159u8, 44u8, 128u8, 153u8, 133u8, 252u8, 222u8, 138u8, 220u8, 171u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 17u8, 60u8, 79u8, 50u8, 61u8, 163u8, 26u8, 187u8, 202u8, 180u8, 221u8, 225u8, 83u8, 239u8, 156u8, 164u8, 212u8, 212u8, 188u8, 190u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 240u8, 233u8, 104u8, 247u8, 181u8, 140u8, 67u8, 98u8, 85u8, 200u8, 210u8, 115u8, 148u8, 137u8, 230u8, 36u8, 122u8, 254u8, 148u8, 175u8, 210u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 210u8, 171u8, 247u8, 242u8, 93u8, 230u8, 14u8, 109u8, 221u8, 53u8, 200u8, 74u8, 8u8, 172u8, 98u8, 80u8, 219u8, 134u8, 160u8, 105u8, 165u8, 231u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 171u8, 102u8, 146u8, 91u8, 49u8, 103u8, 65u8, 17u8, 193u8, 150u8, 14u8, 25u8, 183u8, 248u8, 94u8, 164u8, 224u8, 192u8, 1u8, 78u8, 56u8, 147u8, 253u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 229u8, 121u8, 135u8, 48u8, 211u8, 117u8, 251u8, 126u8, 159u8, 180u8, 169u8, 152u8, 192u8, 226u8, 228u8, 218u8, 111u8, 0u8, 117u8, 232u8, 87u8, 96u8, 227u8, 21u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 231u8, 181u8, 156u8, 39u8, 170u8, 26u8, 12u8, 59u8, 15u8, 148u8, 201u8, 54u8, 66u8, 237u8, 208u8, 99u8, 167u8, 144u8, 182u8, 95u8, 243u8, 129u8, 178u8, 252u8, 45u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 173u8, 125u8, 158u8, 2u8, 103u8, 182u8, 118u8, 17u8, 145u8, 201u8, 111u8, 28u8, 165u8, 53u8, 161u8, 21u8, 245u8, 142u8, 13u8, 102u8, 48u8, 227u8, 153u8, 145u8, 218u8, 70u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 79u8, 228u8, 8u8, 165u8, 227u8, 21u8, 180u8, 29u8, 9u8, 237u8, 70u8, 99u8, 45u8, 58u8, 138u8, 135u8, 73u8, 126u8, 172u8, 94u8, 216u8, 193u8, 157u8, 26u8, 17u8, 149u8, 96u8, 0u8, 0u8, 0u8],
+    [0u8, 168u8, 223u8, 200u8, 104u8, 224u8, 234u8, 108u8, 180u8, 110u8, 190u8, 195u8, 147u8, 205u8, 27u8, 232u8, 201u8, 21u8, 43u8, 245u8, 87u8, 42u8, 195u8, 212u8, 119u8, 242u8, 37u8, 9u8, 123u8, 0u8, 0u8],
+    [0u8, 156u8, 45u8, 183u8, 29u8, 151u8, 219u8, 54u8, 96u8, 249u8, 24u8, 136u8, 5u8, 241u8, 175u8, 189u8, 28u8, 75u8, 234u8, 150u8, 148u8, 23u8, 9u8, 202u8, 162u8, 68u8, 250u8, 140u8, 24u8, 151u8, 0u8],
+    [0u8, 41u8, 173u8, 145u8, 152u8, 216u8, 31u8, 179u8, 182u8, 50u8, 48u8, 110u8, 86u8, 239u8, 96u8, 222u8, 125u8, 42u8, 173u8, 226u8, 193u8, 224u8, 130u8, 156u8, 37u8, 251u8, 216u8, 238u8, 40u8, 192u8, 180u8],
+]
+
+priv fn pq_alpha_pow(exp: u64) -> u8 {
+    let r: u8 = 1u8
+    let i: u64 = 0u64
+    while i < exp {
+        r = gf_mul(r, 2u8)
+        i += 1u64
+    }
+    r
+}
+
+priv fn pq_poly_alpha_log() -> [u8; 256] {
+    let tbl: [u8; 256] = [0u8; 256]
+    for e in 0..255u64 {
+        tbl[pq_alpha_pow(e).to_u64()] = e.to_u8()
+    }
+    tbl
+}
+
+priv fn pq_poly_string(deg: u64) -> str {
+    let log = pq_poly_alpha_log()
+    let gen = generator_poly(deg)
+    let s = ""
+    let i: u64 = 0u64
+    while i <= deg {
+        let exp = log[gen[i].to_u64()]
+        s.push("α")
+        std.text.push_u64(mut s, exp.to_u64())
+        let power = deg - i
+        if power == 1 {
+            s.push("x + ")
+        } else if power > 1 {
+            s.push("x")
+            std.text.push_u64(mut s, power)
+            s.push(" + ")
+        }
+        i += 1u64
+    }
+    s
+}
+
+priv fn pq_assert_generator(version: Version, ecl: Ecl, expected_index: u64) {
+    let vi: u64 = version_index(version)
+    let ei: u64 = ecl_index(ecl)
+    let deg: u64 = ecc_len(vi, ei)
+    assert deg == expected_index
+    let log = pq_poly_alpha_log()
+    let gen = generator_poly(deg)
+    let j: u64 = 0u64
+    while j <= deg {
+        assert gen[j] != 0u8
+        assert log[gen[j].to_u64()] == PQ_GEN_EXP[expected_index][j]
+        j += 1u64
+    }
+}
+
+// src/tests/polynomials.rs: generator_polynomials
+test "generator_polynomials" {
+    assert pq_poly_string(7u64) == "α0x7 + α87x6 + α229x5 + α146x4 + α149x3 + α238x2 + α102x + α21"
+    assert pq_poly_string(8u64) == "α0x8 + α175x7 + α238x6 + α208x5 + α249x4 + α215x3 + α252x2 + α196x + α28"
+    assert pq_poly_string(9u64) == "α0x9 + α95x8 + α246x7 + α137x6 + α231x5 + α235x4 + α149x3 + α11x2 + α123x + α36"
+    assert pq_poly_string(10u64) == "α0x10 + α251x9 + α67x8 + α46x7 + α61x6 + α118x5 + α70x4 + α64x3 + α94x2 + α32x + α45"
+    assert pq_poly_string(11u64) == "α0x11 + α220x10 + α192x9 + α91x8 + α194x7 + α172x6 + α177x5 + α209x4 + α116x3 + α227x2 + α10x + α55"
+    assert pq_poly_string(12u64) == "α0x12 + α102x11 + α43x10 + α98x9 + α121x8 + α187x7 + α113x6 + α198x5 + α143x4 + α131x3 + α87x2 + α157x + α66"
+    assert pq_poly_string(13u64) == "α0x13 + α74x12 + α152x11 + α176x10 + α100x9 + α86x8 + α100x7 + α106x6 + α104x5 + α130x4 + α218x3 + α206x2 + α140x + α78"
+    assert pq_poly_string(14u64) == "α0x14 + α199x13 + α249x12 + α155x11 + α48x10 + α190x9 + α124x8 + α218x7 + α137x6 + α216x5 + α87x4 + α207x3 + α59x2 + α22x + α91"
+    assert pq_poly_string(15u64) == "α0x15 + α8x14 + α183x13 + α61x12 + α91x11 + α202x10 + α37x9 + α51x8 + α58x7 + α58x6 + α237x5 + α140x4 + α124x3 + α5x2 + α99x + α105"
+    assert pq_poly_string(16u64) == "α0x16 + α120x15 + α104x14 + α107x13 + α109x12 + α102x11 + α161x10 + α76x9 + α3x8 + α91x7 + α191x6 + α147x5 + α169x4 + α182x3 + α194x2 + α225x + α120"
+    assert pq_poly_string(17u64) == "α0x17 + α43x16 + α139x15 + α206x14 + α78x13 + α43x12 + α239x11 + α123x10 + α206x9 + α214x8 + α147x7 + α24x6 + α99x5 + α150x4 + α39x3 + α243x2 + α163x + α136"
+    assert pq_poly_string(18u64) == "α0x18 + α215x17 + α234x16 + α158x15 + α94x14 + α184x13 + α97x12 + α118x11 + α170x10 + α79x9 + α187x8 + α152x7 + α148x6 + α252x5 + α179x4 + α5x3 + α98x2 + α96x + α153"
+    assert pq_poly_string(19u64) == "α0x19 + α67x18 + α3x17 + α105x16 + α153x15 + α52x14 + α90x13 + α83x12 + α17x11 + α150x10 + α159x9 + α44x8 + α128x7 + α153x6 + α133x5 + α252x4 + α222x3 + α138x2 + α220x + α171"
+    assert pq_poly_string(20u64) == "α0x20 + α17x19 + α60x18 + α79x17 + α50x16 + α61x15 + α163x14 + α26x13 + α187x12 + α202x11 + α180x10 + α221x9 + α225x8 + α83x7 + α239x6 + α156x5 + α164x4 + α212x3 + α212x2 + α188x + α190"
+    assert pq_poly_string(21u64) == "α0x21 + α240x20 + α233x19 + α104x18 + α247x17 + α181x16 + α140x15 + α67x14 + α98x13 + α85x12 + α200x11 + α210x10 + α115x9 + α148x8 + α137x7 + α230x6 + α36x5 + α122x4 + α254x3 + α148x2 + α175x + α210"
+    assert pq_poly_string(22u64) == "α0x22 + α210x21 + α171x20 + α247x19 + α242x18 + α93x17 + α230x16 + α14x15 + α109x14 + α221x13 + α53x12 + α200x11 + α74x10 + α8x9 + α172x8 + α98x7 + α80x6 + α219x5 + α134x4 + α160x3 + α105x2 + α165x + α231"
+    assert pq_poly_string(23u64) == "α0x23 + α171x22 + α102x21 + α146x20 + α91x19 + α49x18 + α103x17 + α65x16 + α17x15 + α193x14 + α150x13 + α14x12 + α25x11 + α183x10 + α248x9 + α94x8 + α164x7 + α224x6 + α192x5 + α1x4 + α78x3 + α56x2 + α147x + α253"
+    assert pq_poly_string(24u64) == "α0x24 + α229x23 + α121x22 + α135x21 + α48x20 + α211x19 + α117x18 + α251x17 + α126x16 + α159x15 + α180x14 + α169x13 + α152x12 + α192x11 + α226x10 + α228x9 + α218x8 + α111x7 + α0x6 + α117x5 + α232x4 + α87x3 + α96x2 + α227x + α21"
+    assert pq_poly_string(25u64) == "α0x25 + α231x24 + α181x23 + α156x22 + α39x21 + α170x20 + α26x19 + α12x18 + α59x17 + α15x16 + α148x15 + α201x14 + α54x13 + α66x12 + α237x11 + α208x10 + α99x9 + α167x8 + α144x7 + α182x6 + α95x5 + α243x4 + α129x3 + α178x2 + α252x + α45"
+    assert pq_poly_string(26u64) == "α0x26 + α173x25 + α125x24 + α158x23 + α2x22 + α103x21 + α182x20 + α118x19 + α17x18 + α145x17 + α201x16 + α111x15 + α28x14 + α165x13 + α53x12 + α161x11 + α21x10 + α245x9 + α142x8 + α13x7 + α102x6 + α48x5 + α227x4 + α153x3 + α145x2 + α218x + α70"
+    assert pq_poly_string(27u64) == "α0x27 + α79x26 + α228x25 + α8x24 + α165x23 + α227x22 + α21x21 + α180x20 + α29x19 + α9x18 + α237x17 + α70x16 + α99x15 + α45x14 + α58x13 + α138x12 + α135x11 + α73x10 + α126x9 + α172x8 + α94x7 + α216x6 + α193x5 + α157x4 + α26x3 + α17x2 + α149x + α96"
+    assert pq_poly_string(28u64) == "α0x28 + α168x27 + α223x26 + α200x25 + α104x24 + α224x23 + α234x22 + α108x21 + α180x20 + α110x19 + α190x18 + α195x17 + α147x16 + α205x15 + α27x14 + α232x13 + α201x12 + α21x11 + α43x10 + α245x9 + α87x8 + α42x7 + α195x6 + α212x5 + α119x4 + α242x3 + α37x2 + α9x + α123"
+    assert pq_poly_string(29u64) == "α0x29 + α156x28 + α45x27 + α183x26 + α29x25 + α151x24 + α219x23 + α54x22 + α96x21 + α249x20 + α24x19 + α136x18 + α5x17 + α241x16 + α175x15 + α189x14 + α28x13 + α75x12 + α234x11 + α150x10 + α148x9 + α23x8 + α9x7 + α202x6 + α162x5 + α68x4 + α250x3 + α140x2 + α24x + α151"
+}
+// src/tests/polynomials.rs: generator1
+test "generator1" {
+    pq_assert_generator(.V01, .L, 7u64)
+    pq_assert_generator(.V01, .M, 10u64)
+    pq_assert_generator(.V01, .Q, 13u64)
+    pq_assert_generator(.V01, .H, 17u64)
+}
+// src/tests/polynomials.rs: generator2
+test "generator2" {
+    pq_assert_generator(.V02, .L, 10u64)
+    pq_assert_generator(.V02, .M, 16u64)
+    pq_assert_generator(.V02, .Q, 22u64)
+    pq_assert_generator(.V02, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator3
+test "generator3" {
+    pq_assert_generator(.V03, .L, 15u64)
+    pq_assert_generator(.V03, .M, 26u64)
+    pq_assert_generator(.V03, .Q, 18u64)
+    pq_assert_generator(.V03, .H, 22u64)
+}
+// src/tests/polynomials.rs: generator4
+test "generator4" {
+    pq_assert_generator(.V04, .L, 20u64)
+    pq_assert_generator(.V04, .M, 18u64)
+    pq_assert_generator(.V04, .Q, 26u64)
+    pq_assert_generator(.V04, .H, 16u64)
+}
+// src/tests/polynomials.rs: generator5
+test "generator5" {
+    pq_assert_generator(.V05, .L, 26u64)
+    pq_assert_generator(.V05, .M, 24u64)
+    pq_assert_generator(.V05, .Q, 18u64)
+    pq_assert_generator(.V05, .H, 22u64)
+}
+// src/tests/polynomials.rs: generator6
+test "generator6" {
+    pq_assert_generator(.V06, .L, 18u64)
+    pq_assert_generator(.V06, .M, 16u64)
+    pq_assert_generator(.V06, .Q, 24u64)
+    pq_assert_generator(.V06, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator7
+test "generator7" {
+    pq_assert_generator(.V07, .L, 20u64)
+    pq_assert_generator(.V07, .M, 18u64)
+    pq_assert_generator(.V07, .Q, 18u64)
+    pq_assert_generator(.V07, .H, 26u64)
+}
+// src/tests/polynomials.rs: generator8
+test "generator8" {
+    pq_assert_generator(.V08, .L, 24u64)
+    pq_assert_generator(.V08, .M, 22u64)
+    pq_assert_generator(.V08, .Q, 22u64)
+    pq_assert_generator(.V08, .H, 26u64)
+}
+// src/tests/polynomials.rs: generator9
+test "generator9" {
+    pq_assert_generator(.V09, .L, 30u64)
+    pq_assert_generator(.V09, .M, 22u64)
+    pq_assert_generator(.V09, .Q, 20u64)
+    pq_assert_generator(.V09, .H, 24u64)
+}
+// src/tests/polynomials.rs: generator10
+test "generator10" {
+    pq_assert_generator(.V10, .L, 18u64)
+    pq_assert_generator(.V10, .M, 26u64)
+    pq_assert_generator(.V10, .Q, 24u64)
+    pq_assert_generator(.V10, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator11
+test "generator11" {
+    pq_assert_generator(.V11, .L, 20u64)
+    pq_assert_generator(.V11, .M, 30u64)
+    pq_assert_generator(.V11, .Q, 28u64)
+    pq_assert_generator(.V11, .H, 24u64)
+}
+// src/tests/polynomials.rs: generator12
+test "generator12" {
+    pq_assert_generator(.V12, .L, 24u64)
+    pq_assert_generator(.V12, .M, 22u64)
+    pq_assert_generator(.V12, .Q, 26u64)
+    pq_assert_generator(.V12, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator13
+test "generator13" {
+    pq_assert_generator(.V13, .L, 26u64)
+    pq_assert_generator(.V13, .M, 22u64)
+    pq_assert_generator(.V13, .Q, 24u64)
+    pq_assert_generator(.V13, .H, 22u64)
+}
+// src/tests/polynomials.rs: generator14
+test "generator14" {
+    pq_assert_generator(.V14, .L, 30u64)
+    pq_assert_generator(.V14, .M, 24u64)
+    pq_assert_generator(.V14, .Q, 20u64)
+    pq_assert_generator(.V14, .H, 24u64)
+}
+// src/tests/polynomials.rs: generator15
+test "generator15" {
+    pq_assert_generator(.V15, .L, 22u64)
+    pq_assert_generator(.V15, .M, 24u64)
+    pq_assert_generator(.V15, .Q, 30u64)
+    pq_assert_generator(.V15, .H, 24u64)
+}
+// src/tests/polynomials.rs: generator16
+test "generator16" {
+    pq_assert_generator(.V16, .L, 24u64)
+    pq_assert_generator(.V16, .M, 28u64)
+    pq_assert_generator(.V16, .Q, 24u64)
+    pq_assert_generator(.V16, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator17
+test "generator17" {
+    pq_assert_generator(.V17, .L, 28u64)
+    pq_assert_generator(.V17, .M, 28u64)
+    pq_assert_generator(.V17, .Q, 28u64)
+    pq_assert_generator(.V17, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator18
+test "generator18" {
+    pq_assert_generator(.V18, .L, 30u64)
+    pq_assert_generator(.V18, .M, 26u64)
+    pq_assert_generator(.V18, .Q, 28u64)
+    pq_assert_generator(.V18, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator19
+test "generator19" {
+    pq_assert_generator(.V19, .L, 28u64)
+    pq_assert_generator(.V19, .M, 26u64)
+    pq_assert_generator(.V19, .Q, 26u64)
+    pq_assert_generator(.V19, .H, 26u64)
+}
+// src/tests/polynomials.rs: generator20
+test "generator20" {
+    pq_assert_generator(.V20, .L, 28u64)
+    pq_assert_generator(.V20, .M, 26u64)
+    pq_assert_generator(.V20, .Q, 30u64)
+    pq_assert_generator(.V20, .H, 28u64)
+}
+// src/tests/polynomials.rs: generator21
+test "generator21" {
+    pq_assert_generator(.V21, .L, 28u64)
+    pq_assert_generator(.V21, .M, 26u64)
+    pq_assert_generator(.V21, .Q, 28u64)
+    pq_assert_generator(.V21, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator22
+test "generator22" {
+    pq_assert_generator(.V22, .L, 28u64)
+    pq_assert_generator(.V22, .M, 28u64)
+    pq_assert_generator(.V22, .Q, 30u64)
+    pq_assert_generator(.V22, .H, 24u64)
+}
+// src/tests/polynomials.rs: generator23
+test "generator23" {
+    pq_assert_generator(.V23, .L, 30u64)
+    pq_assert_generator(.V23, .M, 28u64)
+    pq_assert_generator(.V23, .Q, 30u64)
+    pq_assert_generator(.V23, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator24
+test "generator24" {
+    pq_assert_generator(.V24, .L, 30u64)
+    pq_assert_generator(.V24, .M, 28u64)
+    pq_assert_generator(.V24, .Q, 30u64)
+    pq_assert_generator(.V24, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator25
+test "generator25" {
+    pq_assert_generator(.V25, .L, 26u64)
+    pq_assert_generator(.V25, .M, 28u64)
+    pq_assert_generator(.V25, .Q, 30u64)
+    pq_assert_generator(.V25, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator26
+test "generator26" {
+    pq_assert_generator(.V26, .L, 28u64)
+    pq_assert_generator(.V26, .M, 28u64)
+    pq_assert_generator(.V26, .Q, 28u64)
+    pq_assert_generator(.V26, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator27
+test "generator27" {
+    pq_assert_generator(.V27, .L, 30u64)
+    pq_assert_generator(.V27, .M, 28u64)
+    pq_assert_generator(.V27, .Q, 30u64)
+    pq_assert_generator(.V27, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator28
+test "generator28" {
+    pq_assert_generator(.V28, .L, 30u64)
+    pq_assert_generator(.V28, .M, 28u64)
+    pq_assert_generator(.V28, .Q, 30u64)
+    pq_assert_generator(.V28, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator29
+test "generator29" {
+    pq_assert_generator(.V29, .L, 30u64)
+    pq_assert_generator(.V29, .M, 28u64)
+    pq_assert_generator(.V29, .Q, 30u64)
+    pq_assert_generator(.V29, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator30
+test "generator30" {
+    pq_assert_generator(.V30, .L, 30u64)
+    pq_assert_generator(.V30, .M, 28u64)
+    pq_assert_generator(.V30, .Q, 30u64)
+    pq_assert_generator(.V30, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator31
+test "generator31" {
+    pq_assert_generator(.V31, .L, 30u64)
+    pq_assert_generator(.V31, .M, 28u64)
+    pq_assert_generator(.V31, .Q, 30u64)
+    pq_assert_generator(.V31, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator32
+test "generator32" {
+    pq_assert_generator(.V32, .L, 30u64)
+    pq_assert_generator(.V32, .M, 28u64)
+    pq_assert_generator(.V32, .Q, 30u64)
+    pq_assert_generator(.V32, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator33
+test "generator33" {
+    pq_assert_generator(.V33, .L, 30u64)
+    pq_assert_generator(.V33, .M, 28u64)
+    pq_assert_generator(.V33, .Q, 30u64)
+    pq_assert_generator(.V33, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator34
+test "generator34" {
+    pq_assert_generator(.V34, .L, 30u64)
+    pq_assert_generator(.V34, .M, 28u64)
+    pq_assert_generator(.V34, .Q, 30u64)
+    pq_assert_generator(.V34, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator35
+test "generator35" {
+    pq_assert_generator(.V35, .L, 30u64)
+    pq_assert_generator(.V35, .M, 28u64)
+    pq_assert_generator(.V35, .Q, 30u64)
+    pq_assert_generator(.V35, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator36
+test "generator36" {
+    pq_assert_generator(.V36, .L, 30u64)
+    pq_assert_generator(.V36, .M, 28u64)
+    pq_assert_generator(.V36, .Q, 30u64)
+    pq_assert_generator(.V36, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator37
+test "generator37" {
+    pq_assert_generator(.V37, .L, 30u64)
+    pq_assert_generator(.V37, .M, 28u64)
+    pq_assert_generator(.V37, .Q, 30u64)
+    pq_assert_generator(.V37, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator38
+test "generator38" {
+    pq_assert_generator(.V38, .L, 30u64)
+    pq_assert_generator(.V38, .M, 28u64)
+    pq_assert_generator(.V38, .Q, 30u64)
+    pq_assert_generator(.V38, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator39
+test "generator39" {
+    pq_assert_generator(.V39, .L, 30u64)
+    pq_assert_generator(.V39, .M, 28u64)
+    pq_assert_generator(.V39, .Q, 30u64)
+    pq_assert_generator(.V39, .H, 30u64)
+}
+// src/tests/polynomials.rs: generator40
+test "generator40" {
+    pq_assert_generator(.V40, .L, 30u64)
+    pq_assert_generator(.V40, .M, 28u64)
+    pq_assert_generator(.V40, .Q, 30u64)
+    pq_assert_generator(.V40, .H, 30u64)
+}

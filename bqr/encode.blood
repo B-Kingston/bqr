@@ -1,0 +1,284 @@
+namespace bqr
+
+// The signatures below are the contract with the rest of the package.
+
+/// The densest mode that holds every byte of `input`. Empty input is `Numeric`.
+priv fn best_mode(input: [u8]) -> Mode {
+    let all_digits: bool = true
+    let i: u64 = 0
+    while i < input.len() {
+        let b: u8 = input[i]
+        let digit: bool = b >= '0' && b <= '9'
+        if !digit {
+            all_digits = false
+            if ALNUM_VALUES[b.to_u64()] == 255 {
+                return .Byte
+            }
+        }
+        i += 1
+    }
+    if all_digits { .Numeric } else { .Alphanumeric }
+}
+
+/// Whether every byte of `input` can be written in `mode`.
+priv fn fits_mode(input: [u8], mode: Mode) -> bool {
+    match mode {
+        .Byte => true,
+        .Numeric => {
+            let i: u64 = 0
+            while i < input.len() {
+                let b: u8 = input[i]
+                if b < '0' || b > '9' {
+                    return false
+                }
+                i += 1
+            }
+            true
+        }
+        .Alphanumeric => {
+            let i: u64 = 0
+            while i < input.len() {
+                if ALNUM_VALUES[input[i].to_u64()] == 255 {
+                    return false
+                }
+                i += 1
+            }
+            true
+        }
+    }
+}
+
+/// The smallest version that holds `len` characters, or `.None` past version 40.
+priv fn smallest_version(mode: Mode, ecl: Ecl, len: u64) -> Option<Version> {
+    let ei: u64 = ecl_index(ecl)
+    let vi: u64 = 0
+    while vi < 40 {
+        if len <= capacity(mode, vi, ei) {
+            return .Some(version_at(vi))
+        }
+        vi += 1
+    }
+    .None
+}
+
+/// Writes the final codeword sequence (data then error correction, interleaved)
+/// to the front of `out` and returns how many bytes it wrote: `max_codewords(version)`.
+///
+/// Preconditions: `fits_mode(input, mode)` is true, `input.len()` fits
+/// `version` at `ecl`, and `out.len() >= max_codewords(version) + CODEWORD_SPARE`;
+/// those spare bytes may hold anything afterwards. The caller
+/// checks these (as `encode` does); this function does not. If a precondition
+/// is broken the result is unspecified: it may trap, read or write outside the
+/// data-codeword area, or produce a code that does not fit the version.
+priv fn codewords_into(input: [u8], mode: Mode, ecl: Ecl, version: Version, mut out: [u8]) -> u64 {
+    let vi: u64 = version_index(version)
+    let ei: u64 = ecl_index(ecl)
+    let data_len: u64 = data_codewords(vi, ei)
+    let total_len: u64 = total_codewords(vi)
+    let ecc_len: u64 = ecc_len(vi, ei)
+    let cci: u64 = cci_bits(vi, mode)
+    let di: u64 = degree_index(ecc_len)
+
+    let (g1c, g1s, g2c, g2s) = group_parts(vi, ei)
+    if g1c + g2c == 1 {
+        encode_data(input, mode, cci, data_len * 8, data_len, mut out)
+        std.simd.u8x32.store(rs_block(out[0..data_len], di), mut out, data_len)
+        return total_len
+    }
+
+    // Data codewords in block order: group 1's blocks, then group 2's. Up to
+    // version 10 they need 274 bytes; clearing 2,956 would show.
+    if data_len <= 280 {
+        let raw: [u8; 280] = [0; 280]
+        encode_data(input, mode, cci, data_len * 8, data_len, mut raw)
+        interleave_blocks(raw[0..data_len], vi, ei, mut out)
+    } else {
+        let raw: [u8; 2956] = [0; 2956]
+        encode_data(input, mode, cci, data_len * 8, data_len, mut raw)
+        interleave_blocks(raw[0..data_len], vi, ei, mut out)
+    }
+    total_len
+}
+
+/// Writes the blocks of `raw` and their error correction interleaved to `out`.
+@inline(never)
+priv fn interleave_blocks(raw: [u8], vi: u64, ei: u64, mut out: [u8]) {
+    let data_len: u64 = raw.len()
+    let ecc_len: u64 = ecc_len(vi, ei)
+    let di: u64 = degree_index(ecc_len)
+    let (g1c, g1s, g2c, g2s) = group_parts(vi, ei)
+    let blocks: u64 = g1c + g2c
+    let short: u64 = if g1c == 0 { g2s } else { g1s }
+    let from: u64 = 0
+    for b in 0..blocks {
+        let size: u64 = if b < g1c { g1s } else { g2s }
+        spread_codewords(raw[from..from + short], mut out, b, blocks)
+        if size > short { out[short * blocks + b - g1c] = raw[from + short] }
+        from += size
+    }
+
+    if blocks >= LANES_FROM {
+        rs_lanes(mut out, blocks, short, g1c, data_len, ecc_len, di)
+        return
+    }
+    from = 0
+    let b: u64 = 0
+    while b < blocks {
+        let size: u64 = if b < g1c { g1s } else { g2s }
+        // Two blocks of one size go together.
+        if b + 1 < blocks && b + 1 != g1c {
+            let (one, two) = rs_two(raw[from..from + size], raw[from + size..from + size * 2], di)
+            spread_codewords(std.simd.u8x32.to_array(one)[0..ecc_len], mut out, data_len + b, blocks)
+            spread_codewords(std.simd.u8x32.to_array(two)[0..ecc_len], mut out, data_len + b + 1, blocks)
+            from += size * 2
+            b += 2
+        } else {
+            let ecc = rs_block(raw[from..from + size], di)
+            spread_codewords(std.simd.u8x32.to_array(ecc)[0..ecc_len], mut out, data_len + b, blocks)
+            from += size
+            b += 1
+        }
+    }
+}
+
+/// Writes `bytes` to every `step`th place of `out` from `at`.
+@inline
+priv fn spread_codewords(bytes: [u8], mut out: [u8], at: u64, step: u64) {
+    let to: u64 = at
+    for i in 0..bytes.len() {
+        out[to] = bytes[i]
+        to += step
+    }
+}
+
+/// Fewest blocks for which working on all of them at once is the faster way.
+priv const LANES_FROM: u64 = 8
+
+/// Pending bits of the QR bit stream: the low `nb` bits of `acc` are the
+/// unflushed stream bits, and `pos` whole bytes have been written to the buffer.
+@derive(Copy)
+priv struct BitWriter {
+    acc: u64
+    nb: u64
+    pos: u64
+}
+
+/// Appends `n` bits of `bits` (MSB first) and flushes four bytes whenever
+/// 32 bits are ready. `n` is at most 16 and `w.nb` stays below 32, so one
+/// store is enough and `w.acc` never shifts out live bits.
+@inline
+priv fn push_bits(mut w: BitWriter, mut buf: [u8], bits: u64, n: u64) {
+    let mask: u64 = (1u64 << n) - 1
+    w.acc = (w.acc << n) | (bits & mask)
+    w.nb += n
+    if w.nb >= 32 {
+        w.nb -= 32
+        std.bytes.store_u32_be_slice(mut buf, w.pos, (w.acc >> w.nb).to_u32())
+        w.pos += 4
+    }
+}
+
+/// Writes every complete pending byte so `w.nb` is below 8 again.
+priv fn flush_bit_bytes(mut w: BitWriter, mut buf: [u8]) {
+    while w.nb >= 8 {
+        w.nb -= 8
+        buf[w.pos] = (w.acc >> w.nb).to_u8()
+        w.pos += 1
+    }
+}
+
+/// Builds the data-codeword byte stream in `raw[0..data_len]`: mode and count,
+/// payload, terminator, byte padding, then alternating 0xEC/0x11 pad bytes.
+priv fn encode_data(input: [u8], mode: Mode, cci: u64, data_bits: u64, data_len: u64, mut raw: [u8]) {
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    let mode_bits: u64 = match mode {
+        .Numeric => 1,
+        .Alphanumeric => 2,
+        .Byte => 4,
+    }
+    push_bits(mut w, mut raw, mode_bits, 4)
+    push_bits(mut w, mut raw, input.len(), cci)
+
+    match mode {
+        .Numeric => {
+            let n: u64 = input.len()
+            let full: u64 = n - n % 3
+            let i: u64 = 0
+            while i < full {
+                let a: u64 = (input[i] - '0').to_u64()
+                let b: u64 = (input[i + 1] - '0').to_u64()
+                let c: u64 = (input[i + 2] - '0').to_u64()
+                push_bits(mut w, mut raw, a * 100 + b * 10 + c, 10)
+                i += 3
+            }
+            if i < n {
+                if n - i == 1 {
+                    push_bits(mut w, mut raw, (input[i] - '0').to_u64(), 4)
+                } else {
+                    let a: u64 = (input[i] - '0').to_u64()
+                    let b: u64 = (input[i + 1] - '0').to_u64()
+                    push_bits(mut w, mut raw, a * 10 + b, 7)
+                }
+            }
+        }
+        .Alphanumeric => {
+            let n: u64 = input.len()
+            let pairs: u64 = n / 2
+            let i: u64 = 0
+            while i < pairs {
+                let a: u64 = ALNUM_VALUES[input[i * 2].to_u64()].to_u64()
+                let b: u64 = ALNUM_VALUES[input[i * 2 + 1].to_u64()].to_u64()
+                push_bits(mut w, mut raw, a * 45 + b, 11)
+                i += 1
+            }
+            if n % 2 != 0 {
+                let a: u64 = ALNUM_VALUES[input[n - 1].to_u64()].to_u64()
+                push_bits(mut w, mut raw, a, 6)
+            }
+        }
+        .Byte => {
+            // 4+cci is 12 or 20 bits, so the payload starts at a nibble offset.
+            // Shift 8 input bytes at a time into 8 output bytes plus a carry nibble.
+            flush_bit_bytes(mut w, mut raw)
+            let n: u64 = input.len()
+            let carry: u64 = w.acc & 0xF
+            let pos: u64 = w.pos
+            let i: u64 = 0
+            while i + 8 <= n {
+                let v: u64 = std.bytes.load_u64_be(input, i)
+                let word: u64 = (carry << 60) | (v >> 4)
+                std.bytes.store_u64_be_slice(mut raw, pos, word)
+                pos += 8
+                carry = v & 0xF
+                i += 8
+            }
+            while i < n {
+                let b: u64 = input[i].to_u64()
+                raw[pos] = ((carry << 4) | (b >> 4)).to_u8()
+                pos += 1
+                carry = b & 0xF
+                i += 1
+            }
+            w.pos = pos
+            w.acc = carry
+            w.nb = 4
+        }
+    }
+
+    let used: u64 = w.pos * 8 + w.nb
+    let remain: u64 = if used < data_bits { data_bits - used } else { 0 }
+    let term: u64 = if remain < 4 { remain } else { 4 }
+    push_bits(mut w, mut raw, 0, term)
+
+    let pad8: u64 = (8 - w.nb % 8) % 8
+    push_bits(mut w, mut raw, 0, pad8)
+    flush_bit_bytes(mut w, mut raw)
+
+    let pi: u64 = w.pos
+    let even: bool = true
+    while pi < data_len {
+        raw[pi] = if even { 0xEC } else { 0x11 }
+        even = !even
+        pi += 1
+    }
+}

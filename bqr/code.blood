@@ -1,0 +1,112 @@
+namespace bqr
+
+
+/// A finished QR code.
+pub struct QrCode {
+    priv bits: Bits
+    /// Width and height in modules: never changed after construction.
+    priv size: u64
+    pub version: Version
+    pub ecl: Ecl
+    pub mask: Mask
+    pub mode: Mode
+}
+
+/// Width and height in modules (21 to 177, steps of 4).
+pub fn QrCode.size(q: QrCode) -> u64 { q.size }
+
+/// An empty code of `size` modules, like `fast_qr`'s `QRCode::default(size)`:
+/// every module is light. Fails `Error.InvalidSize` unless `size` is 21..=177
+/// in steps of 4. The metadata is `version` from the size, `Ecl.Q`,
+/// `Mask.Checkerboard` and `Mode.Byte`.
+pub fn QrCode.default(size: u64) -> QrCode fails { Error } {
+    if size < 21 || size > MAX_WIDTH || (size - 21) % 4 != 0 {
+        fail Error.InvalidSize
+    }
+    let version = Version.from_number((size - 17) / 4) ?? .V01
+    QrCode {
+        bits: Bits { words: [0u64; 531] },
+        size,
+        version,
+        ecl: .Q,
+        mask: .Checkerboard,
+        mode: .Byte,
+    }
+}
+
+/// Whether the module at row `y`, column `x` is dark. Traps outside the symbol.
+pub fn QrCode.is_dark(q: QrCode, y: u64, x: u64) -> bool {
+    assert y < q.size && x < q.size
+    ((q.bits.words[y * ROW_WORDS + x / 64] >> (x % 64)) & 1) != 0
+}
+
+/// The module at row `y`, column `x`. Traps outside the symbol.
+pub fn QrCode.module(q: QrCode, y: u64, x: u64) -> Module {
+    assert y < q.size && x < q.size
+    let dark = ((q.bits.words[y * ROW_WORDS + x / 64] >> (x % 64)) & 1) != 0
+    Module.new(dark, module_type_at(q.version, y, x))
+}
+
+/// The module at row `y`, column `x`, or `None` outside the symbol.
+pub fn QrCode.get_module(q: QrCode, y: u64, x: u64) -> Option<Module> {
+    if y >= q.size || x >= q.size {
+        .None
+    } else {
+        .Some(q.module(y, x))
+    }
+}
+
+/// Word `i` (0 to 2) of row `y`: module `x` is bit `x % 64` of word `x / 64`.
+/// Traps when `y` is at or above the size or `i` is at or above `ROW_WORDS`.
+pub fn QrCode.row_word(q: QrCode, y: u64, i: u64) -> u64 {
+    assert y < q.size && i < ROW_WORDS
+    q.bits.words[y * ROW_WORDS + i]
+}
+
+/// Sets whether the module at row `y`, column `x` is dark, keeping its type.
+/// Traps outside the symbol.
+pub fn QrCode.set(mut q: QrCode, y: u64, x: u64, dark: bool) {
+    assert y < q.size && x < q.size
+    let wi = y * ROW_WORDS + x / 64
+    let bit: u64 = 1u64 << (x % 64)
+    if dark {
+        q.bits.words[wi] |= bit
+    } else {
+        q.bits.words[wi] &= ~bit
+    }
+}
+
+/// Flips whether the module at row `y`, column `x` is dark, keeping its type.
+/// Traps outside the symbol.
+pub fn QrCode.toggle(mut q: QrCode, y: u64, x: u64) {
+    assert y < q.size && x < q.size
+    let wi = y * ROW_WORDS + x / 64
+    q.bits.words[wi] ^= 1u64 << (x % 64)
+}
+
+/// Every module's raw byte in row-major order: what `fast_qr` keeps in the
+/// first `size * size` bytes of `QRCode::data`. Bits come straight from the row
+/// words; one `types_span` call supplies each row's types.
+pub fn QrCode.to_modules(q: QrCode) -> Vec<u8> {
+    let s = q.size()
+    let out = Vec.with_capacity<u8>(s * s)
+    for y in 0..s {
+        let row_types: [u8; 177] = [0u8; 177]
+        types_span(q.version, y, 0, s, mut row_types)
+        let x: u64 = 0
+        for wi in 0..ROW_WORDS {
+            if x >= s { break }
+            let word = q.row_word(y, wi)
+            let rem = s - x
+            let count = if rem >= 64 { 64 } else { rem }
+            let b: u64 = 0
+            while b < count {
+                let dark: u8 = ((word >> b) & 1).to_u8()
+                out.push((row_types[x + b] << 1) | dark)
+                b += 1
+            }
+            x += count
+        }
+    }
+    out
+}

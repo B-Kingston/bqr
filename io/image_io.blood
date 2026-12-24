@@ -1,0 +1,17 @@
+namespace bqr.io
+
+/// Largest image file read by `read_image_file_default`.
+pub const MAX_IMAGE_FILE_BYTES: u64 = 16_777_216
+
+/// Reads a regular image file, refusing anything larger than `max_bytes`
+/// before allocating its contents. bqr.image never touches the filesystem;
+/// pass the returned bytes to `bqr.image.Options.with_image_bytes`.
+pub fn read_image_file(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, max_bytes)?
+    b.into_vec()
+}
+
+/// `read_image_file` with `MAX_IMAGE_FILE_BYTES`.
+pub fn read_image_file_default(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    read_image_file(path, MAX_IMAGE_FILE_BYTES)?
+}

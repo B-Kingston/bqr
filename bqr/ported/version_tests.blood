@@ -1,0 +1,474 @@
+namespace bqr
+
+
+// Ported from fast_qr v0.15.0 src/tests/version.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// All 64 tests keep their names, inputs ("4", level, version, mask) and 15-bit expected values.
+// fast_qr uses QRCode::new(CONTENT, LEVEL, VERSION, None, MASK); our encode() takes the same in Options.
+
+priv fn pq_version_format_check(ecl: Ecl, version: Version, mask: Mask, expected: [bool; 15]) fails { Error } {
+    let q = encode(b"4", Options { ecl: .Some(ecl), version: .Some(version), mask: .Some(mask) })?
+    let l: u64 = q.size()
+    let tmp: [bool; 15] = [
+        q.is_dark(l - 1, 8), q.is_dark(l - 2, 8), q.is_dark(l - 3, 8), q.is_dark(l - 4, 8),
+        q.is_dark(l - 5, 8), q.is_dark(l - 6, 8), q.is_dark(l - 7, 8),
+        q.is_dark(8, l - 8), q.is_dark(8, l - 7), q.is_dark(8, l - 6), q.is_dark(8, l - 5),
+        q.is_dark(8, l - 4), q.is_dark(8, l - 3), q.is_dark(8, l - 2), q.is_dark(8, l - 1),
+    ]
+    for i in 0..15 { assert tmp[i] == expected[i] }
+    let tmp2: [bool; 15] = [
+        q.is_dark(8, 0), q.is_dark(8, 1), q.is_dark(8, 2), q.is_dark(8, 3), q.is_dark(8, 4),
+        q.is_dark(8, 5), q.is_dark(8, 7), q.is_dark(8, 8),
+        q.is_dark(7, 8), q.is_dark(5, 8), q.is_dark(4, 8), q.is_dark(3, 8), q.is_dark(2, 8),
+        q.is_dark(1, 8), q.is_dark(0, 8),
+    ]
+    for i in 0..15 { assert tmp2[i] == expected[i] }
+}
+
+
+// src/tests/version.rs: version_format_l_mask0
+test "version_format_l_mask0" {
+    let EXPECTED: [bool; 15] = [true, true, true, false, true, true, true, true, true, false, false, false, true, false, false]
+    pq_version_format_check(.L, .V05, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask1
+test "version_format_l_mask1" {
+    let EXPECTED: [bool; 15] = [true, true, true, false, false, true, false, true, true, true, true, false, false, true, true]
+    pq_version_format_check(.L, .V03, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask2
+test "version_format_l_mask2" {
+    let EXPECTED: [bool; 15] = [true, true, true, true, true, false, true, true, false, true, false, true, false, true, false]
+    pq_version_format_check(.L, .V06, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask3
+test "version_format_l_mask3" {
+    let EXPECTED: [bool; 15] = [true, true, true, true, false, false, false, true, false, false, true, true, true, false, true]
+    pq_version_format_check(.L, .V03, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask4
+test "version_format_l_mask4" {
+    let EXPECTED: [bool; 15] = [true, true, false, false, true, true, false, false, false, true, false, true, true, true, true]
+    pq_version_format_check(.L, .V06, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask5
+test "version_format_l_mask5" {
+    let EXPECTED: [bool; 15] = [true, true, false, false, false, true, true, false, false, false, true, true, false, false, false]
+    pq_version_format_check(.L, .V06, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask6
+test "version_format_l_mask6" {
+    let EXPECTED: [bool; 15] = [true, true, false, true, true, false, false, false, true, false, false, false, false, false, true]
+    pq_version_format_check(.L, .V06, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask7
+test "version_format_l_mask7" {
+    let EXPECTED: [bool; 15] = [true, true, false, true, false, false, true, false, true, true, true, false, true, true, false]
+    pq_version_format_check(.L, .V05, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask0
+test "version_format_m_mask0" {
+    let EXPECTED: [bool; 15] = [true, false, true, false, true, false, false, false, false, false, true, false, false, true, false]
+    pq_version_format_check(.M, .V01, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask1
+test "version_format_m_mask1" {
+    let EXPECTED: [bool; 15] = [true, false, true, false, false, false, true, false, false, true, false, false, true, false, true]
+    pq_version_format_check(.M, .V04, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask2
+test "version_format_m_mask2" {
+    let EXPECTED: [bool; 15] = [true, false, true, true, true, true, false, false, true, true, true, true, true, false, false]
+    pq_version_format_check(.M, .V02, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask3
+test "version_format_m_mask3" {
+    let EXPECTED: [bool; 15] = [true, false, true, true, false, true, true, false, true, false, false, true, false, true, true]
+    pq_version_format_check(.M, .V06, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask4
+test "version_format_m_mask4" {
+    let EXPECTED: [bool; 15] = [true, false, false, false, true, false, true, true, true, true, true, true, false, false, true]
+    pq_version_format_check(.M, .V01, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask5
+test "version_format_m_mask5" {
+    let EXPECTED: [bool; 15] = [true, false, false, false, false, false, false, true, true, false, false, true, true, true, false]
+    pq_version_format_check(.M, .V02, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask6
+test "version_format_m_mask6" {
+    let EXPECTED: [bool; 15] = [true, false, false, true, true, true, true, true, false, false, true, false, true, true, true]
+    pq_version_format_check(.M, .V01, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask7
+test "version_format_m_mask7" {
+    let EXPECTED: [bool; 15] = [true, false, false, true, false, true, false, true, false, true, false, false, false, false, false]
+    pq_version_format_check(.M, .V03, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask0
+test "version_format_q_mask0" {
+    let EXPECTED: [bool; 15] = [false, true, true, false, true, false, true, false, true, false, true, true, true, true, true]
+    pq_version_format_check(.Q, .V04, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask1
+test "version_format_q_mask1" {
+    let EXPECTED: [bool; 15] = [false, true, true, false, false, false, false, false, true, true, false, true, false, false, false]
+    pq_version_format_check(.Q, .V02, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask2
+test "version_format_q_mask2" {
+    let EXPECTED: [bool; 15] = [false, true, true, true, true, true, true, false, false, true, true, false, false, false, true]
+    pq_version_format_check(.Q, .V04, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask3
+test "version_format_q_mask3" {
+    let EXPECTED: [bool; 15] = [false, true, true, true, false, true, false, false, false, false, false, false, true, true, false]
+    pq_version_format_check(.Q, .V05, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask4
+test "version_format_q_mask4" {
+    let EXPECTED: [bool; 15] = [false, true, false, false, true, false, false, true, false, true, true, false, true, false, false]
+    pq_version_format_check(.Q, .V01, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask5
+test "version_format_q_mask5" {
+    let EXPECTED: [bool; 15] = [false, true, false, false, false, false, true, true, false, false, false, false, false, true, true]
+    pq_version_format_check(.Q, .V05, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask6
+test "version_format_q_mask6" {
+    let EXPECTED: [bool; 15] = [false, true, false, true, true, true, false, true, true, false, true, true, false, true, false]
+    pq_version_format_check(.Q, .V02, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask7
+test "version_format_q_mask7" {
+    let EXPECTED: [bool; 15] = [false, true, false, true, false, true, true, true, true, true, false, true, true, false, true]
+    pq_version_format_check(.Q, .V01, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask0
+test "version_format_h_mask0" {
+    let EXPECTED: [bool; 15] = [false, false, true, false, true, true, false, true, false, false, false, true, false, false, true]
+    pq_version_format_check(.H, .V06, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask1
+test "version_format_h_mask1" {
+    let EXPECTED: [bool; 15] = [false, false, true, false, false, true, true, true, false, true, true, true, true, true, false]
+    pq_version_format_check(.H, .V02, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask2
+test "version_format_h_mask2" {
+    let EXPECTED: [bool; 15] = [false, false, true, true, true, false, false, true, true, true, false, false, true, true, true]
+    pq_version_format_check(.H, .V04, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask3
+test "version_format_h_mask3" {
+    let EXPECTED: [bool; 15] = [false, false, true, true, false, false, true, true, true, false, true, false, false, false, false]
+    pq_version_format_check(.H, .V03, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask4
+test "version_format_h_mask4" {
+    let EXPECTED: [bool; 15] = [false, false, false, false, true, true, true, false, true, true, false, false, false, true, false]
+    pq_version_format_check(.H, .V02, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask5
+test "version_format_h_mask5" {
+    let EXPECTED: [bool; 15] = [false, false, false, false, false, true, false, false, true, false, true, false, true, false, true]
+    pq_version_format_check(.H, .V04, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask6
+test "version_format_h_mask6" {
+    let EXPECTED: [bool; 15] = [false, false, false, true, true, false, true, false, false, false, false, true, true, false, false]
+    pq_version_format_check(.H, .V02, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask7
+test "version_format_h_mask7" {
+    let EXPECTED: [bool; 15] = [false, false, false, true, false, false, false, false, false, true, true, true, false, true, true]
+    pq_version_format_check(.H, .V01, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask0_version23
+test "version_format_l_mask0_version23" {
+    let EXPECTED: [bool; 15] = [true, true, true, false, true, true, true, true, true, false, false, false, true, false, false]
+    pq_version_format_check(.L, .V23, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask1_version29
+test "version_format_l_mask1_version29" {
+    let EXPECTED: [bool; 15] = [true, true, true, false, false, true, false, true, true, true, true, false, false, true, true]
+    pq_version_format_check(.L, .V29, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask2_version40
+test "version_format_l_mask2_version40" {
+    let EXPECTED: [bool; 15] = [true, true, true, true, true, false, true, true, false, true, false, true, false, true, false]
+    pq_version_format_check(.L, .V40, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask3_version8
+test "version_format_l_mask3_version8" {
+    let EXPECTED: [bool; 15] = [true, true, true, true, false, false, false, true, false, false, true, true, true, false, true]
+    pq_version_format_check(.L, .V08, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask4_version36
+test "version_format_l_mask4_version36" {
+    let EXPECTED: [bool; 15] = [true, true, false, false, true, true, false, false, false, true, false, true, true, true, true]
+    pq_version_format_check(.L, .V36, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask5_version22
+test "version_format_l_mask5_version22" {
+    let EXPECTED: [bool; 15] = [true, true, false, false, false, true, true, false, false, false, true, true, false, false, false]
+    pq_version_format_check(.L, .V22, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask6_version10
+test "version_format_l_mask6_version10" {
+    let EXPECTED: [bool; 15] = [true, true, false, true, true, false, false, false, true, false, false, false, false, false, true]
+    pq_version_format_check(.L, .V10, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_l_mask7_version17
+test "version_format_l_mask7_version17" {
+    let EXPECTED: [bool; 15] = [true, true, false, true, false, false, true, false, true, true, true, false, true, true, false]
+    pq_version_format_check(.L, .V17, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask0_version14
+test "version_format_m_mask0_version14" {
+    let EXPECTED: [bool; 15] = [true, false, true, false, true, false, false, false, false, false, true, false, false, true, false]
+    pq_version_format_check(.M, .V14, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask1_version30
+test "version_format_m_mask1_version30" {
+    let EXPECTED: [bool; 15] = [true, false, true, false, false, false, true, false, false, true, false, false, true, false, true]
+    pq_version_format_check(.M, .V30, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask2_version37
+test "version_format_m_mask2_version37" {
+    let EXPECTED: [bool; 15] = [true, false, true, true, true, true, false, false, true, true, true, true, true, false, false]
+    pq_version_format_check(.M, .V37, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask3_version22
+test "version_format_m_mask3_version22" {
+    let EXPECTED: [bool; 15] = [true, false, true, true, false, true, true, false, true, false, false, true, false, true, true]
+    pq_version_format_check(.M, .V22, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask4_version31
+test "version_format_m_mask4_version31" {
+    let EXPECTED: [bool; 15] = [true, false, false, false, true, false, true, true, true, true, true, true, false, false, true]
+    pq_version_format_check(.M, .V31, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask5_version13
+test "version_format_m_mask5_version13" {
+    let EXPECTED: [bool; 15] = [true, false, false, false, false, false, false, true, true, false, false, true, true, true, false]
+    pq_version_format_check(.M, .V13, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask6_version22
+test "version_format_m_mask6_version22" {
+    let EXPECTED: [bool; 15] = [true, false, false, true, true, true, true, true, false, false, true, false, true, true, true]
+    pq_version_format_check(.M, .V22, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_m_mask7_version7
+test "version_format_m_mask7_version7" {
+    let EXPECTED: [bool; 15] = [true, false, false, true, false, true, false, true, false, true, false, false, false, false, false]
+    pq_version_format_check(.M, .V07, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask0_version20
+test "version_format_q_mask0_version20" {
+    let EXPECTED: [bool; 15] = [false, true, true, false, true, false, true, false, true, false, true, true, true, true, true]
+    pq_version_format_check(.Q, .V20, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask1_version33
+test "version_format_q_mask1_version33" {
+    let EXPECTED: [bool; 15] = [false, true, true, false, false, false, false, false, true, true, false, true, false, false, false]
+    pq_version_format_check(.Q, .V33, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask2_version24
+test "version_format_q_mask2_version24" {
+    let EXPECTED: [bool; 15] = [false, true, true, true, true, true, true, false, false, true, true, false, false, false, true]
+    pq_version_format_check(.Q, .V24, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask3_version18
+test "version_format_q_mask3_version18" {
+    let EXPECTED: [bool; 15] = [false, true, true, true, false, true, false, false, false, false, false, false, true, true, false]
+    pq_version_format_check(.Q, .V18, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask4_version31
+test "version_format_q_mask4_version31" {
+    let EXPECTED: [bool; 15] = [false, true, false, false, true, false, false, true, false, true, true, false, true, false, false]
+    pq_version_format_check(.Q, .V31, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask5_version17
+test "version_format_q_mask5_version17" {
+    let EXPECTED: [bool; 15] = [false, true, false, false, false, false, true, true, false, false, false, false, false, true, true]
+    pq_version_format_check(.Q, .V17, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask6_version11
+test "version_format_q_mask6_version11" {
+    let EXPECTED: [bool; 15] = [false, true, false, true, true, true, false, true, true, false, true, true, false, true, false]
+    pq_version_format_check(.Q, .V11, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_q_mask7_version15
+test "version_format_q_mask7_version15" {
+    let EXPECTED: [bool; 15] = [false, true, false, true, false, true, true, true, true, true, false, true, true, false, true]
+    pq_version_format_check(.Q, .V15, .Meadow, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask0_version35
+test "version_format_h_mask0_version35" {
+    let EXPECTED: [bool; 15] = [false, false, true, false, true, true, false, true, false, false, false, true, false, false, true]
+    pq_version_format_check(.H, .V35, .Checkerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask1_version15
+test "version_format_h_mask1_version15" {
+    let EXPECTED: [bool; 15] = [false, false, true, false, false, true, true, true, false, true, true, true, true, true, false]
+    pq_version_format_check(.H, .V15, .HorizontalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask2_version15
+test "version_format_h_mask2_version15" {
+    let EXPECTED: [bool; 15] = [false, false, true, true, true, false, false, true, true, true, false, false, true, true, true]
+    pq_version_format_check(.H, .V15, .VerticalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask3_version7
+test "version_format_h_mask3_version7" {
+    let EXPECTED: [bool; 15] = [false, false, true, true, false, false, true, true, true, false, true, false, false, false, false]
+    pq_version_format_check(.H, .V07, .DiagonalLines, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask4_version7
+test "version_format_h_mask4_version7" {
+    let EXPECTED: [bool; 15] = [false, false, false, false, true, true, true, false, true, true, false, false, false, true, false]
+    pq_version_format_check(.H, .V07, .LargeCheckerboard, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask5_version20
+test "version_format_h_mask5_version20" {
+    let EXPECTED: [bool; 15] = [false, false, false, false, false, true, false, false, true, false, true, false, true, false, true]
+    pq_version_format_check(.H, .V20, .Fields, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask6_version20
+test "version_format_h_mask6_version20" {
+    let EXPECTED: [bool; 15] = [false, false, false, true, true, false, true, false, false, false, false, true, true, false, false]
+    pq_version_format_check(.H, .V20, .Diamonds, EXPECTED)?
+}
+
+
+// src/tests/version.rs: version_format_h_mask7_version17
+test "version_format_h_mask7_version17" {
+    let EXPECTED: [bool; 15] = [false, false, false, true, false, false, false, false, false, true, true, true, false, true, true]
+    pq_version_format_check(.H, .V17, .Meadow, EXPECTED)?
+}

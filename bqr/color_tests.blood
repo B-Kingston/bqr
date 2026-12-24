@@ -1,0 +1,60 @@
+namespace bqr
+
+test "rgba2hex matches fast_qr examples and alpha rules" {
+    assert rgba2hex([0u8, 0u8, 0u8, 255u8]) == "#000000"
+    assert rgba2hex([255u8, 128u8, 0u8, 255u8]) == "#ff8000"
+    assert rgba2hex([255u8, 128u8, 0u8, 128u8]) == "#ff800080"
+    assert rgba2hex([1u8, 2u8, 3u8, 254u8]) == "#010203fe"
+    assert rgba2hex([0u8, 0u8, 0u8, 0u8]) == "#00000000"
+    assert rgba2hex([255u8, 255u8, 255u8, 255u8]) == "#ffffff"
+}
+
+test "Color constructors keep text and RGB/RGBA bytes behave like fast_qr" {
+    let text: Color = Color.from_text("red\"/><script>")
+    assert Color.text(text) == "red\"/><script>"
+    assert Color.to_str(text) == "red\"/><script>"
+    assert Color.text(Color.from_rgb(255u8, 128u8, 0u8)) == "#ff8000"
+    assert Color.text(Color.from_rgba(255u8, 128u8, 0u8, 128u8)) == "#ff800080"
+    assert Color.text(Color.from_bytes([1u8, 2u8, 3u8])) == "#010203"
+    assert Color.text(Color.from_bytes([1u8, 2u8, 3u8, 4u8])) == "#01020304"
+    assert Color.text(Color.from_bytes([1u8, 2u8])) == "#ffffff"
+    assert Color.text(Color.from_owned("x")) == "x"
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Parses `#RRGGBB` or `#RRGGBBAA` (the `#` is optional) into RGBA.
+/// Returns `.None` for anything else, never traps. Private like fast_qr's
+/// `parse_hex_color` (only its wasm options use it, and svg.blood does not need it).
+priv fn parse_hex_color(color: str) -> Option<[u8; 4]> {
+    let raw: view str = if color.len() > 0 && color.byte(0) == '#' {
+        color[1..]
+    } else {
+        color
+    }
+    let n = raw.len()
+    if n != 6 && n != 8 {
+        return .None
+    }
+    let out: [u8; 4] = [255; 4]
+    let i = 0
+    while i < n {
+        let hi = hex_nibble(raw.byte(i))
+        let lo = hex_nibble(raw.byte(i + 1))
+        let .Some(h) = hi else { return .None }
+        let .Some(l) = lo else { return .None }
+        out[i >> 1] = (h << 4) | l
+        i += 2
+    }
+    .Some(out)
+}

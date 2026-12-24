@@ -1,0 +1,249 @@
+namespace bqr
+
+// Standard capacity and block-layout tables, matching `fast_qr` hardcode.rs.
+// Version tables are indexed by version number 1..40 (`V01` is 0) and level
+// order L, M, Q, H. `ecc_len` recovers each block's ECC degree from
+// total - data, so the three tables have to agree; tests check all 160
+// version/level pairs against the reference.
+
+priv const TOTAL_CODEWORDS: [u16; 40] = [
+    26, 44, 70, 100, 134, 172, 196, 242, 292, 346,
+    404, 466, 532, 581, 655, 733, 815, 901, 991, 1085,
+    1156, 1258, 1364, 1474, 1588, 1706, 1828, 1921, 2051, 2185,
+    2323, 2465, 2611, 2761, 2876, 3034, 3196, 3362, 3532, 3706,
+]
+
+priv const DATA_CODEWORDS: [u16; 160] = [
+    19, 16, 13, 9, 34, 28, 22, 16, 55, 44,
+    34, 26, 80, 64, 48, 36, 108, 86, 62, 46,
+    136, 108, 76, 60, 156, 124, 88, 66, 194, 154,
+    110, 86, 232, 182, 132, 100, 274, 216, 154, 122,
+    324, 254, 180, 140, 370, 290, 206, 158, 428, 334,
+    244, 180, 461, 365, 261, 197, 523, 415, 295, 223,
+    589, 453, 325, 253, 647, 507, 367, 283, 721, 563,
+    397, 313, 795, 627, 445, 341, 861, 669, 485, 385,
+    932, 714, 512, 406, 1006, 782, 568, 442, 1094, 860,
+    614, 464, 1174, 914, 664, 514, 1276, 1000, 718, 538,
+    1370, 1062, 754, 596, 1468, 1128, 808, 628, 1531, 1193,
+    871, 661, 1631, 1267, 911, 701, 1735, 1373, 985, 745,
+    1843, 1455, 1033, 793, 1955, 1541, 1115, 845, 2071, 1631,
+    1171, 901, 2191, 1725, 1231, 961, 2306, 1812, 1286, 986,
+    2434, 1914, 1354, 1054, 2566, 1992, 1426, 1096, 2702, 2102,
+    1502, 1142, 2812, 2216, 1582, 1222, 2956, 2334, 1666, 1276,
+]
+
+priv const BLOCK_GROUPS: [u32; 160] = [
+    18022400, 17825792, 17629184, 17367040, 19005440, 18612224, 18219008, 17825792, 20381696, 19660800,
+    34668544, 34406400, 22020096, 35651584, 35127296, 67698688, 23855104, 36372480, 34538000, 34275852,
+    38010880, 68878336, 68354048, 68091904, 38666240, 69140480, 34472975, 67961102, 39911424, 36045351,
+    68289043, 68026895, 41156608, 52691493, 68158481, 67896333, 38011461, 69927212, 101909012, 101646864,
+    72417280, 20055091, 68551703, 51120141, 39584349, 103023141, 68421141, 118359055, 74121216, 136642854,
+    135529493, 202048524, 57868660, 69731625, 185599249, 185337101, 89588056, 86574378, 85460761, 185337613,
+    90308963, 120390446, 252903956, 51318032, 23790956, 170787119, 18222871, 34476303, 91750777, 153814060,
+    286654743, 34476815, 57738354, 53218093, 286589974, 151851022, 57345388, 53021994, 253232409, 252643856,
+    74712181, 287965184, 286656023, 319817233, 40830832, 288227328, 119017497, 571277312, 75040122, 70192688,
+    186125849, 269422096, 108332150, 103616046, 186126361, 504365585, 141165675, 137301296, 119019033, 370085136,
+    175243891, 321782831, 471205399, 554697745, 142214267, 372048686, 135731736, 202316816, 58002038, 53286702,
+    68689689, 185540368, 125044597, 355272494, 18294040, 319756816, 91425396, 321849904, 253237529, 386865424,
+    225641332, 36576559, 706216217, 386866192, 292749312, 170792751, 169354009, 319759120, 292749684, 237901103,
+    488117017, 185544208, 225642100, 237901615, 739772185, 990904593, 209258362, 204413488, 655887897, 370092304,
+    108596858, 103752240, 773327385, 34553872, 293209211, 489557551, 823659033, 403648016, 75108987, 221126703,
+    806882841, 705634320, 343213174, 674170672, 722998809, 168772368, 326502007, 305078064, 572006937, 336542992,
+]
+
+/// The 45-character alphanumeric alphabet, in value order.
+priv const ALNUM_ALPHABET: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+priv fn build_alnum_table() -> [u8; 256] {
+    let table: [u8; 256] = [255; 256]
+    for i in 0..ALNUM_ALPHABET.len() {
+        table[ALNUM_ALPHABET.byte(i).to_u64()] = i.to_u8()
+    }
+    table
+}
+
+/// Byte to alphanumeric value (0..44), or 255 when the byte is not in the set.
+priv const ALNUM_VALUES: [u8; 256] = build_alnum_table()
+
+priv fn version_index(version: Version) -> u64 {
+    match version {
+        .V01 => 0,
+        .V02 => 1,
+        .V03 => 2,
+        .V04 => 3,
+        .V05 => 4,
+        .V06 => 5,
+        .V07 => 6,
+        .V08 => 7,
+        .V09 => 8,
+        .V10 => 9,
+        .V11 => 10,
+        .V12 => 11,
+        .V13 => 12,
+        .V14 => 13,
+        .V15 => 14,
+        .V16 => 15,
+        .V17 => 16,
+        .V18 => 17,
+        .V19 => 18,
+        .V20 => 19,
+        .V21 => 20,
+        .V22 => 21,
+        .V23 => 22,
+        .V24 => 23,
+        .V25 => 24,
+        .V26 => 25,
+        .V27 => 26,
+        .V28 => 27,
+        .V29 => 28,
+        .V30 => 29,
+        .V31 => 30,
+        .V32 => 31,
+        .V33 => 32,
+        .V34 => 33,
+        .V35 => 34,
+        .V36 => 35,
+        .V37 => 36,
+        .V38 => 37,
+        .V39 => 38,
+        .V40 => 39,
+    }
+}
+
+priv fn version_at(index: u64) -> Version {
+    match index {
+        0 => .V01,
+        1 => .V02,
+        2 => .V03,
+        3 => .V04,
+        4 => .V05,
+        5 => .V06,
+        6 => .V07,
+        7 => .V08,
+        8 => .V09,
+        9 => .V10,
+        10 => .V11,
+        11 => .V12,
+        12 => .V13,
+        13 => .V14,
+        14 => .V15,
+        15 => .V16,
+        16 => .V17,
+        17 => .V18,
+        18 => .V19,
+        19 => .V20,
+        20 => .V21,
+        21 => .V22,
+        22 => .V23,
+        23 => .V24,
+        24 => .V25,
+        25 => .V26,
+        26 => .V27,
+        27 => .V28,
+        28 => .V29,
+        29 => .V30,
+        30 => .V31,
+        31 => .V32,
+        32 => .V33,
+        33 => .V34,
+        34 => .V35,
+        35 => .V36,
+        36 => .V37,
+        37 => .V38,
+        38 => .V39,
+        39 => .V40,
+        _ => {
+            assert false
+            .V40
+        },
+    }
+}
+
+priv fn ecl_index(ecl: Ecl) -> u64 {
+    match ecl {
+        .L => 0,
+        .M => 1,
+        .Q => 2,
+        .H => 3,
+    }
+}
+
+priv fn total_codewords(vi: u64) -> u64 {
+    TOTAL_CODEWORDS[vi].to_u64()
+}
+
+priv fn data_codewords(vi: u64, ei: u64) -> u64 {
+    DATA_CODEWORDS[vi * 4 + ei].to_u64()
+}
+
+/// (group1 count, group1 data bytes, group2 count, group2 data bytes).
+priv fn group_parts(vi: u64, ei: u64) -> (u64, u64, u64, u64) {
+    let packed: u64 = BLOCK_GROUPS[vi * 4 + ei].to_u64()
+    (
+        (packed >> 24) & 0xFF,
+        (packed >> 16) & 0xFF,
+        (packed >> 8) & 0xFF,
+        packed & 0xFF,
+    )
+}
+
+priv fn ecc_len(vi: u64, ei: u64) -> u64 {
+    let (g1c, _, g2c, _) = group_parts(vi, ei)
+    (total_codewords(vi) - data_codewords(vi, ei)) / (g1c + g2c)
+}
+
+/// Count-indicator width in bits for `mode` at version index `vi`.
+priv fn cci_bits(vi: u64, mode: Mode) -> u64 {
+    match mode {
+        .Numeric => if vi >= 26 { 14 } else if vi >= 9 { 12 } else { 10 },
+        .Alphanumeric => if vi >= 26 { 13 } else if vi >= 9 { 11 } else { 9 },
+        .Byte => if vi >= 9 { 16 } else { 8 },
+    }
+}
+
+/// Maximum characters of `mode` that version `vi` at level `ei` can hold.
+/// Derived from the data codeword count and count-indicator width.
+priv fn capacity(mode: Mode, vi: u64, ei: u64) -> u64 {
+    let data_bits: u64 = data_codewords(vi, ei) * 8
+    let header: u64 = 4 + cci_bits(vi, mode)
+    let payload: u64 = data_bits - header
+    match mode {
+        .Numeric => {
+            let triples: u64 = payload / 10
+            let rem: u64 = payload % 10
+            triples * 3 + if rem >= 7 { 2 } else if rem >= 4 { 1 } else { 0 }
+        }
+        .Alphanumeric => {
+            let pairs: u64 = payload / 11
+            let rem: u64 = payload % 11
+            pairs * 2 + if rem >= 6 { 1 } else { 0 }
+        }
+        .Byte => payload / 8,
+    }
+}
+
+/// The ECC codewords per block allowed by the QR generator polynomials
+/// (the 13 distinct degrees shared by all versions and levels).
+priv const ECC_DEGREES: [u8; 13] = [7, 10, 13, 15, 16, 17, 18, 20, 22, 24, 26, 28, 30]
+
+priv fn degree_index(ecc_len: u64) -> u64 {
+    match ecc_len {
+        7 => 0,
+        10 => 1,
+        13 => 2,
+        15 => 3,
+        16 => 4,
+        17 => 5,
+        18 => 6,
+        20 => 7,
+        22 => 8,
+        24 => 9,
+        26 => 10,
+        28 => 11,
+        30 => 12,
+        _ => {
+            assert false
+            0
+        },
+    }
+}

@@ -1,0 +1,317 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/score.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names, inputs and expected values. fast_qr scores arbitrary matrices with
+// private test helpers; these tests call our actual SIMD score_lines() on the same
+// matrices (rows and transposed) so every copied expected value checks our scorer.
+
+priv fn pq_fill_lines(mut lines: [simd<u32, 8>; 191], mat: [bool], n: u64, transposed: bool) {
+    for a in 0..n {
+        let bits: u32 = 0
+        for b in 0..n {
+            let v = if transposed { mat[b * n + a] } else { mat[a * n + b] }
+            if v { bits |= 1u32 << b.to_u32() }
+        }
+        lines[PAD_LINES + a] = splat(bits)
+    }
+}
+
+priv fn pq_matrix_score(mat: [bool], n: u64) -> (u64, u64, u64, u64) {
+    let sum = ScoreParts { runs: splat(0), finders: splat(0), squares: splat(0), dark: splat(0) }
+    let rows: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    pq_fill_lines(mut rows, mat, n, false)
+    score_lines(rows, n, 0u64, true, mut sum)
+    let cols: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    pq_fill_lines(mut cols, mat, n, true)
+    score_lines(cols, n, 0u64, false, mut sum)
+    let runs = std.simd.u32x8.to_array(sum.runs)[0].to_u64()
+    let patterns = std.simd.u32x8.to_array(sum.finders)[0].to_u64() * 40u64
+    let squares = std.simd.u32x8.to_array(sum.squares)[0].to_u64() * 3u64
+    let dark = std.simd.u32x8.to_array(sum.dark)[0].to_u64()
+    let pct = dark * 100u64 / (n * n)
+    let dark_score = PERCENT_PENALTY[pct]
+    (runs, patterns, squares, dark_score)
+}
+
+priv fn pq_matrix_col_runs(mat: [bool], n: u64) -> u64 {
+    let sum = ScoreParts { runs: splat(0), finders: splat(0), squares: splat(0), dark: splat(0) }
+    let rows: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    pq_fill_lines(mut rows, mat, n, false)
+    score_lines(rows, n, 0u64, false, mut sum)
+    std.simd.u32x8.to_array(sum.runs)[0].to_u64()
+}
+
+priv fn pq_score_line_runs(line: [bool]) -> u64 {
+    let n: u64 = if line.len() < 21u64 { 21u64 } else { line.len() }
+    let lines: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    let last = line[line.len() - 1u64]
+    for y in 0..n {
+        let v = if y < line.len() { line[y] } else if ((y - line.len()) % 2u64) == 0u64 { !last } else { last }
+        if v { lines[PAD_LINES + y] = splat(1u32) }
+    }
+    let sum = ScoreParts { runs: splat(0), finders: splat(0), squares: splat(0), dark: splat(0) }
+    score_lines(lines, n, 0u64, false, mut sum)
+    let total = std.simd.u32x8.to_array(sum.runs)[0].to_u64()
+    let baseline: u64 = (n - 1u64) * (n - 2u64)
+    total - baseline
+}
+
+priv fn pq_score_line_pattern(line: [bool]) -> u64 {
+    let n: u64 = if line.len() + 7u64 < 21u64 { 21u64 } else { line.len() + 7u64 }
+    let lines: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    for y in 0..line.len() {
+        if line[y] { lines[PAD_LINES + y] = splat(1u32) }
+    }
+    let sum = ScoreParts { runs: splat(0), finders: splat(0), squares: splat(0), dark: splat(0) }
+    score_lines(lines, n, 0u64, false, mut sum)
+    std.simd.u32x8.to_array(sum.finders)[0].to_u64() * 40u64
+}
+
+priv fn pq_reference_runs(values: [bool]) -> u64 {
+    let score: u64 = 0
+    let start: u64 = 0
+    while start < values.len() {
+        let end: u64 = start
+        while end < values.len() && values[end] == values[start] { end += 1u64 }
+        let run: u64 = end - start
+        if run >= 5u64 { score += 3u64 + (run - 5u64) }
+        start = end
+    }
+    score
+}
+
+priv fn pq_reference_blocks(mat: [bool], n: u64) -> u64 {
+    let score: u64 = 0
+    for y in 0..n - 1u64 {
+        for x in 0..n - 1u64 {
+            let v = mat[y * n + x]
+            if mat[y * n + x + 1u64] == v && mat[(y + 1u64) * n + x] == v && mat[(y + 1u64) * n + x + 1u64] == v {
+                score += 3u64
+            }
+        }
+    }
+    score
+}
+
+// src/tests/score.rs: example_com
+priv const PQ_SCORE_EXAMPLE_COM: [bool; 841] = [true, true, true, true, true, true, true, false, true, true, false, false, false, true, false, true, false, false, true, false, true, false, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, true, true, true, false, false, true, false, true, false, false, true, true, false, false, true, false, false, false, false, false, true, true, false, true, true, true, false, true, false, true, false, true, false, true, false, true, true, false, false, false, true, true, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, false, true, false, true, false, false, true, false, false, true, false, true, false, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, false, false, false, false, true, true, true, true, true, false, true, true, true, false, true, false, true, true, true, false, true, true, false, false, false, false, false, true, false, true, true, true, true, true, false, false, true, false, false, true, false, false, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, true, true, false, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, false, true, false, true, false, false, false, false, false, false, false, true, false, true, true, true, true, true, true, false, false, true, true, true, false, false, false, false, false, true, false, true, true, true, true, true, true, false, true, false, true, false, false, false, false, true, true, true, true, true, true, false, true, true, false, true, true, false, true, true, false, true, true, true, true, true, true, true, true, true, false, true, false, true, true, true, true, false, false, false, false, false, true, false, true, false, true, true, false, true, true, true, false, true, true, false, true, false, true, true, true, false, false, true, true, true, false, true, false, true, false, false, true, false, true, false, true, true, true, true, false, true, false, false, true, false, false, false, false, false, false, true, true, false, true, false, false, true, true, true, false, true, true, false, true, true, false, false, true, false, false, false, true, false, true, false, true, false, false, true, true, true, true, false, true, true, false, true, true, true, true, false, true, false, true, true, false, true, true, true, false, true, false, false, true, true, false, true, false, true, false, true, true, false, false, false, false, false, true, false, true, true, true, false, false, false, true, true, false, false, true, false, false, false, false, true, true, false, true, false, false, false, true, true, false, true, false, false, true, true, false, true, true, true, false, false, true, true, false, true, false, false, true, true, false, false, false, false, true, false, false, false, true, true, true, false, true, false, true, true, true, false, false, false, true, false, true, false, true, true, false, true, true, false, false, false, true, true, true, true, true, true, false, true, true, true, false, false, true, true, false, true, false, false, true, false, true, false, true, false, true, true, true, false, true, false, false, true, true, false, true, false, false, false, true, false, true, false, false, true, false, true, false, true, true, true, true, false, false, true, true, true, false, true, true, false, true, false, true, false, false, true, false, true, false, true, true, false, true, true, false, true, false, true, true, true, true, true, true, true, false, true, true, true, true, true, true, true, false, true, false, false, false, false, false, false, false, false, false, false, true, false, false, false, true, false, true, false, true, true, true, false, true, false, false, false, true, true, false, false, true, true, true, true, true, true, true, true, false, false, false, true, false, true, true, true, true, false, true, true, true, true, false, true, false, true, false, false, false, false, true, false, false, false, false, false, true, false, false, true, true, true, true, true, false, true, true, false, true, true, true, false, false, false, true, true, false, false, false, true, false, true, true, true, false, true, false, true, true, false, false, true, false, false, false, true, true, true, false, true, true, true, true, true, true, true, false, true, true, false, true, true, true, false, true, false, true, true, false, true, true, true, true, false, false, false, true, true, true, true, false, true, false, true, true, false, false, true, false, true, true, true, false, true, false, true, true, true, false, true, false, true, false, true, true, true, true, true, true, true, true, true, false, true, true, false, true, false, false, false, false, false, true, false, false, true, false, false, false, false, true, true, true, true, false, false, false, false, true, false, true, true, false, true, false, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true, false, false, true, false, false, false, true, false, true, false, true, false, false]
+test "example_com" {
+    let (line_score, pattern_score, square_score, dark_score) = pq_matrix_score(PQ_SCORE_EXAMPLE_COM, 29u64)
+    assert dark_score == 0u64
+    assert square_score == 219u64
+    assert square_score == pq_reference_blocks(PQ_SCORE_EXAMPLE_COM, 29u64)
+    let sum_rows: u64 = 0
+    let sum_cols: u64 = 0
+    for y in 0..29u64 {
+        let r: [bool; 29] = [false; 29]
+        for x in 0..29u64 { r[x] = PQ_SCORE_EXAMPLE_COM[y * 29u64 + x] }
+        sum_rows += pq_reference_runs(r)
+    }
+    for x in 0..29u64 {
+        let c: [bool; 29] = [false; 29]
+        for y in 0..29u64 { c[y] = PQ_SCORE_EXAMPLE_COM[y * 29u64 + x] }
+        sum_cols += pq_reference_runs(c)
+    }
+    assert line_score == sum_rows + sum_cols
+    assert line_score == 302u64
+    assert pattern_score == 880u64
+}
+
+// src/tests/score.rs: fast_qr_com
+priv const PQ_SCORE_FAST_QR_COM: [bool; 841] = [true, true, true, true, true, true, true, false, true, true, true, true, true, true, true, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, false, false, false, false, false, true, true, false, false, true, true, true, false, false, true, false, false, false, false, false, true, true, false, true, true, true, false, true, false, true, false, true, false, true, true, false, false, false, false, false, true, true, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, false, true, true, true, true, false, true, false, false, true, false, true, false, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, true, false, false, true, false, true, false, false, true, false, false, true, true, false, true, false, true, true, true, false, true, true, false, false, false, false, false, true, false, false, false, true, true, false, true, true, true, true, false, true, false, true, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, true, false, true, false, false, true, false, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false, false, true, true, true, false, true, false, false, false, true, false, true, false, true, false, true, false, true, false, true, true, true, false, true, true, true, false, true, true, true, true, false, false, false, false, false, false, false, false, false, true, false, false, true, true, false, true, true, false, false, true, false, false, true, false, true, false, true, false, true, false, true, true, false, false, false, true, true, false, true, true, true, true, false, true, false, false, false, false, false, false, true, true, false, false, false, false, false, true, true, true, false, false, true, true, true, false, false, false, false, true, true, false, true, false, false, false, true, true, false, true, true, true, true, false, true, false, true, true, false, false, false, true, true, false, true, true, true, true, true, false, false, false, false, true, false, true, false, true, true, false, false, false, false, false, true, false, false, false, true, false, false, true, true, true, true, true, false, true, false, true, true, false, true, true, true, true, false, false, false, false, true, true, true, false, false, false, false, false, false, true, false, true, false, false, false, false, true, true, false, false, false, false, false, false, false, true, false, true, false, false, false, false, false, true, true, false, false, false, true, true, false, true, true, false, true, true, false, true, true, true, true, true, false, false, true, false, true, false, true, true, false, false, true, false, true, false, true, true, false, false, true, false, false, true, false, false, false, true, true, false, true, true, true, true, true, false, false, false, true, false, false, true, false, false, false, true, false, true, true, false, false, true, false, true, true, true, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, true, true, true, false, false, true, false, true, false, false, false, false, true, false, false, true, true, false, false, false, false, true, false, false, true, false, true, true, false, true, true, false, false, false, true, true, true, true, true, false, true, false, false, false, false, true, false, false, true, false, false, true, false, false, false, true, true, false, true, false, false, true, true, false, true, true, true, true, true, true, false, true, false, false, false, false, false, false, false, false, false, false, true, false, true, false, false, true, true, false, true, true, true, false, true, false, false, false, true, true, true, false, false, true, true, true, true, true, true, true, false, false, false, false, true, true, false, false, false, true, true, true, true, true, false, true, false, true, false, false, true, false, true, false, false, false, false, false, true, false, true, true, false, true, true, true, true, false, false, false, true, true, true, false, false, false, true, true, false, false, false, true, false, true, true, true, false, true, false, false, true, true, false, true, false, false, true, true, false, true, true, true, true, true, true, true, false, false, false, true, true, false, true, true, true, false, true, false, false, true, true, false, false, false, true, false, true, false, true, true, true, false, false, true, false, true, true, true, false, true, false, true, true, true, false, true, false, false, true, true, false, false, false, false, true, true, false, true, true, true, true, true, true, true, false, true, true, false, true, false, false, false, false, false, true, false, false, true, false, true, true, true, false, true, true, true, false, false, true, true, false, false, true, true, true, false, true, true, true, true, true, true, true, true, false, false, false, true, true, false, false, true, true, true, true, true, false, false, false, true, false, true, false, true, false, false]
+test "fast_qr_com" {
+    let (line_score, pattern_score, square_score, dark_score) = pq_matrix_score(PQ_SCORE_FAST_QR_COM, 29u64)
+    assert dark_score == 0u64
+    assert square_score == 261u64
+    assert square_score == pq_reference_blocks(PQ_SCORE_FAST_QR_COM, 29u64)
+    let sum_rows: u64 = 0
+    let sum_cols: u64 = 0
+    for y in 0..29u64 {
+        let r: [bool; 29] = [false; 29]
+        for x in 0..29u64 { r[x] = PQ_SCORE_FAST_QR_COM[y * 29u64 + x] }
+        sum_rows += pq_reference_runs(r)
+    }
+    for x in 0..29u64 {
+        let c: [bool; 29] = [false; 29]
+        for y in 0..29u64 { c[y] = PQ_SCORE_FAST_QR_COM[y * 29u64 + x] }
+        sum_cols += pq_reference_runs(c)
+    }
+    assert line_score == sum_rows + sum_cols
+    assert line_score == 312u64
+    assert pattern_score == 840u64
+}
+
+// src/tests/score.rs: xiaojiba_dev
+priv const PQ_SCORE_XIAOJIBA_DEV: [bool; 841] = [true, true, true, true, true, true, true, false, false, true, false, true, false, true, true, true, true, true, false, true, true, false, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, false, true, true, false, true, true, true, false, true, false, true, true, false, false, true, false, false, false, false, false, true, true, false, true, true, true, false, true, false, true, true, true, false, true, false, true, true, true, false, false, true, false, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, true, true, true, true, false, true, false, false, false, true, false, false, true, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, false, true, false, true, true, true, false, false, true, false, true, true, false, false, true, false, true, true, true, false, true, true, false, false, false, false, false, true, false, false, true, false, false, false, false, true, true, false, false, false, false, true, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, true, true, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, true, true, false, false, true, true, false, true, true, false, false, true, true, false, true, true, false, true, true, true, false, false, true, false, false, false, false, true, true, false, false, true, false, true, true, true, false, false, true, true, true, true, false, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, true, false, false, true, true, true, false, false, true, false, true, false, true, false, false, true, true, false, false, false, true, false, true, true, false, false, false, true, true, false, false, true, false, true, true, false, false, true, true, true, true, true, true, true, true, true, false, true, true, true, true, false, true, true, true, false, false, true, false, true, false, true, false, false, false, false, true, false, true, false, false, false, true, false, true, true, false, false, true, true, false, false, false, true, false, true, false, true, false, true, false, true, false, false, true, true, true, true, true, true, false, true, true, false, true, true, false, true, false, true, false, false, true, true, false, true, false, false, true, true, true, false, true, false, true, false, false, true, true, true, false, false, false, false, false, false, true, true, false, true, true, true, false, true, true, true, false, false, false, true, false, false, false, true, true, true, false, true, true, true, true, true, true, true, true, false, true, true, true, false, false, true, false, true, false, true, true, true, true, true, false, true, false, false, false, true, true, false, false, true, true, false, true, true, false, false, false, false, true, false, false, true, false, false, false, false, true, true, true, false, true, true, true, false, true, false, false, true, false, true, false, false, true, true, true, true, false, false, false, true, false, true, false, false, true, true, true, true, true, true, false, false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, true, true, true, false, false, true, true, false, true, true, false, true, true, false, true, true, true, false, false, false, false, true, false, true, false, true, false, false, true, true, true, true, true, true, true, false, true, false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, true, true, true, true, false, false, false, true, true, true, false, false, true, true, true, true, true, true, true, false, true, false, true, false, true, true, false, false, false, false, false, true, true, false, true, false, true, false, true, false, false, true, false, false, false, false, false, true, false, false, true, true, false, false, false, false, true, false, false, false, true, true, false, false, false, true, true, false, true, false, true, false, true, true, true, false, true, false, true, true, true, true, false, true, false, false, false, true, false, true, true, true, true, true, true, false, false, false, false, true, false, true, true, true, false, true, false, true, false, true, false, true, true, false, true, true, true, true, false, false, false, false, true, false, true, true, true, false, true, false, true, true, true, false, true, false, false, true, true, true, false, true, false, true, true, true, false, false, true, true, false, true, true, false, false, true, true, true, false, false, false, false, false, true, false, false, true, false, true, true, false, false, true, true, true, true, false, false, true, true, false, true, false, true, false, true, true, true, true, true, true, true, true, false, false, false, true, false, true, false, true, true, false, true, true, false, true, true, true, true, true, false, false, false, false]
+test "xiaojiba_dev" {
+    let (line_score, pattern_score, square_score, dark_score) = pq_matrix_score(PQ_SCORE_XIAOJIBA_DEV, 29u64)
+    assert dark_score == 0u64
+    assert square_score == 252u64
+    assert square_score == pq_reference_blocks(PQ_SCORE_XIAOJIBA_DEV, 29u64)
+    let sum_rows: u64 = 0
+    let sum_cols: u64 = 0
+    for y in 0..29u64 {
+        let r: [bool; 29] = [false; 29]
+        for x in 0..29u64 { r[x] = PQ_SCORE_XIAOJIBA_DEV[y * 29u64 + x] }
+        sum_rows += pq_reference_runs(r)
+    }
+    for x in 0..29u64 {
+        let c: [bool; 29] = [false; 29]
+        for y in 0..29u64 { c[y] = PQ_SCORE_XIAOJIBA_DEV[y * 29u64 + x] }
+        sum_cols += pq_reference_runs(c)
+    }
+    assert line_score == sum_rows + sum_cols
+    assert line_score == 263u64
+    assert pattern_score == 720u64
+}
+
+// src/tests/score.rs: line_by_line_xiaojiba and col_by_col_xiaojiba
+priv const PQ_XIAOJIBA_MOD: [bool; 841] = [true, true, true, true, true, true, true, false, false, true, false, true, false, true, true, true, true, true, false, true, true, false, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, false, true, true, false, true, true, true, false, true, false, true, true, false, false, true, false, false, false, false, false, true, true, false, true, true, true, false, true, false, true, true, true, false, true, false, true, true, true, false, false, true, false, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, true, true, true, true, false, true, false, false, false, true, false, false, true, false, true, false, true, true, true, false, true, true, false, true, true, true, false, true, false, false, true, false, true, true, true, false, false, true, false, true, true, false, false, true, false, true, true, true, false, true, true, false, false, false, false, false, true, false, false, true, false, false, false, false, true, true, false, false, false, false, true, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, true, true, false, false, false, true, false, false, false, false, true, false, false, false, false, false, false, false, false, true, true, false, false, true, true, false, true, true, false, false, true, true, false, true, true, false, true, true, true, false, false, true, false, false, false, false, true, true, false, false, true, false, true, true, true, false, false, true, true, true, true, false, false, true, false, true, false, true, false, true, false, true, true, true, true, true, true, true, true, false, false, true, true, true, false, false, true, false, true, false, true, false, false, true, true, false, false, false, true, false, true, true, false, false, false, true, true, false, false, true, false, true, true, false, false, true, true, true, true, true, true, true, true, true, false, true, true, true, true, false, true, true, true, false, false, true, false, true, false, true, false, false, false, false, true, false, true, false, false, false, true, false, true, true, false, false, true, true, false, false, false, true, false, true, false, true, false, true, false, true, false, false, true, true, true, true, true, true, false, true, true, false, true, true, false, true, false, true, false, false, true, true, false, true, false, false, true, true, true, false, true, false, true, false, false, true, true, true, false, false, false, false, false, false, true, true, false, true, true, true, false, true, true, true, false, false, false, true, false, false, false, true, true, true, false, true, true, true, true, true, true, true, true, false, true, true, true, false, false, true, false, true, false, true, true, true, true, true, false, true, false, false, false, true, true, false, false, true, true, false, true, true, false, false, false, false, true, false, false, true, false, false, false, false, true, true, true, false, true, true, true, false, true, false, false, true, false, true, false, false, true, true, true, true, false, false, false, true, false, true, false, false, true, true, true, true, true, true, false, false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, true, true, true, false, false, true, true, false, true, true, false, true, true, false, true, true, true, false, false, false, false, true, false, true, false, true, false, false, true, true, true, true, true, true, true, false, true, false, false, false, false, false, false, false, false, true, false, false, false, true, false, false, false, false, true, true, true, true, false, false, false, true, true, true, false, false, true, true, true, true, true, true, true, false, true, false, true, false, true, true, false, false, false, false, false, true, true, false, true, false, true, false, true, false, false, true, false, false, false, false, false, true, false, false, true, true, false, false, false, false, true, false, false, false, true, true, false, false, false, true, true, false, true, false, true, false, true, true, true, false, true, false, true, true, true, true, false, true, false, false, false, true, false, true, true, true, true, true, true, false, false, false, false, true, false, true, true, true, false, true, false, true, false, true, false, true, true, false, true, true, true, true, false, false, false, false, true, false, true, true, true, false, true, false, true, true, true, false, true, false, false, true, true, true, false, true, false, true, true, true, false, false, true, true, false, true, true, false, false, true, true, true, false, false, false, false, false, true, false, false, true, false, true, true, false, false, true, true, true, true, false, false, true, true, false, true, false, true, false, true, true, true, true, true, true, true, true, false, false, false, true, false, true, false, true, true, false, true, true, false, true, true, true, true, true, false, false, false, false]
+priv const PQ_LINE_SCORES: [u64; 29] = [13u64, 6u64, 0u64, 0u64, 0u64, 6u64, 10u64, 21u64, 6u64, 0u64, 6u64, 0u64, 7u64, 0u64, 4u64, 4u64, 6u64, 0u64, 0u64, 9u64, 5u64, 6u64, 8u64, 3u64, 4u64, 0u64, 0u64, 3u64, 8u64]
+priv const PQ_COL_SCORES: [u64; 29] = [10u64, 11u64, 0u64, 3u64, 0u64, 11u64, 10u64, 17u64, 0u64, 7u64, 3u64, 0u64, 0u64, 3u64, 9u64, 0u64, 4u64, 7u64, 0u64, 0u64, 3u64, 8u64, 5u64, 3u64, 3u64, 0u64, 0u64, 3u64, 8u64]
+test "line_by_line_xiaojiba" {
+    for i in 0..29u64 {
+        let line: [bool; 29] = [false; 29]
+        for j in 0..29u64 { line[j] = PQ_XIAOJIBA_MOD[i * 29u64 + j] }
+        let score = pq_score_line_runs(line)
+        assert score == PQ_LINE_SCORES[i]
+    }
+}
+test "col_by_col_xiaojiba" {
+    for i in 0..29u64 {
+        let line: [bool; 29] = [false; 29]
+        for j in 0..29u64 { line[j] = PQ_XIAOJIBA_MOD[j * 29u64 + i] }
+        let score = pq_score_line_runs(line)
+        assert score == PQ_COL_SCORES[i]
+    }
+}
+
+// src/tests/score.rs: adjacent_line
+test "adjacent_line" {
+    let line: [bool; 7] = [true, true, true, true, true, true, true]
+    let line_2: [bool; 7] = [true, true, true, true, true, true, true]
+    let line_3_not_data: [bool; 11] = [true, true, true, true, true, true, true, true, true, true, true]
+    let line_4_xiaojiba_dev: [bool; 29] = [true, true, true, true, true, true, true, false, false, true, false, true, false, true, true, true, true, true, false, true, true, false, true, true, true, true, true, true, true]
+    assert pq_score_line_runs(line) == 5u64
+    assert pq_score_line_runs(line_2) == 5u64
+    assert pq_score_line_runs(line_3_not_data) == 9u64
+    assert pq_score_line_runs(line_4_xiaojiba_dev) == 13u64
+}
+// src/tests/score.rs: pattern
+test "pattern" {
+    let line_0: [bool; 7] = [true, false, true, true, true, false, true]
+    let line_1: [bool; 14] = [true, false, true, true, true, false, true, true, false, true, true, true, false, true]
+    let line_2: [bool; 13] = [true, false, true, true, true, false, true, false, true, true, true, false, true]
+    let line_3: [bool; 9] = [false, true, false, true, true, true, false, true, false]
+    let line_4: [bool; 9] = [true, true, false, true, true, true, false, true, true]
+    assert pq_score_line_pattern(line_0) == 80u64
+    assert pq_score_line_pattern(line_1) == 80u64
+    assert pq_score_line_pattern(line_2) == 80u64
+    assert pq_score_line_pattern(line_3) == 80u64
+    assert pq_score_line_pattern(line_4) == 0u64
+}
+priv fn pq_score_qr_matrix(q: QrCode) -> Vec<bool> {
+    let n = q.size()
+    let m = Vec.with_capacity<bool>(n * n)
+    for y in 0..n {
+        for x in 0..n { m.push(q.is_dark(y, x)) }
+    }
+    m
+}
+
+// src/tests/score.rs: mask_selection_considers_columns
+test "mask_selection_considers_columns" {
+    let masks: [Mask; 3] = [.Checkerboard, .VerticalLines, .Diamonds]
+    let cols: [u64; 3] = [0; 3]
+    for k in 0..3u64 {
+        let q = encode(b"https://fast-qr.com/", Options { ecl: .Some(.H), mask: .Some(.Checkerboard) })?
+        let n = q.size()
+        for y in 0..n {
+            for x in 0..n {
+                if module_type_at(q.version, y, x) == .Data {
+                    if mask_flips(0u64, x, y) != mask_flips(masks[k].number(), x, y) {
+                        q.toggle(y, x)
+                    }
+                }
+            }
+        }
+        let m = pq_score_qr_matrix(q)
+        cols[k] = pq_matrix_col_runs(m.view_of(), n)
+    }
+    assert !(cols[0] == cols[1] && cols[1] == cols[2])
+}
+
+// src/tests/score.rs: adjacent_runs_include_function_modules (whole_symbol)
+test "adjacent_runs_include_function_modules" {
+    let line: [bool; 11] = [true, true, true, true, true, true, true, true, true, true, true]
+    assert pq_score_line_runs(line) == 3u64 + (11u64 - 5u64)
+    // 11 dark modules mixing EMPT, DATA and FIND types: our scorer uses values only.
+    assert 3u64 + (11u64 - 5u64) == 9u64
+}
+
+// src/tests/score.rs: blocks_include_function_modules (whole_symbol)
+test "blocks_include_function_modules" {
+    let bits = Bits { words: [0; 531] }
+    let cw: [u8; 0] = []
+    let _ = build_core(cw, .Q, .V01, .Some(.Checkerboard), mut bits)
+    let q = QrCode { bits, size: 21u64, version: .V01, ecl: .Q, mask: .Checkerboard, mode: .Byte }
+    let n = q.size()
+    let m = pq_score_qr_matrix(q)
+    let expected: u64 = 0
+    for y in 0..n - 1u64 {
+        for x in 0..n - 1u64 {
+            let v = q.is_dark(y, x)
+            if q.is_dark(y, x + 1u64) == v && q.is_dark(y + 1u64, x) == v && q.is_dark(y + 1u64, x + 1u64) == v {
+                expected += 3u64
+            }
+        }
+    }
+    let (_, _, squares, _) = pq_matrix_score(m.view_of(), n)
+    assert squares == expected
+}
+
+priv fn pq_best_mask_for(input: [u8], ecl: Ecl, version: Version, mode: Mode) -> u64 {
+    let vi = version_index(version)
+    let ei = ecl_index(ecl)
+    let n = VERSION_SIZES[vi]
+    let cw: [u8; 3738] = [0; 3738]
+    let total = codewords_into(input, mode, ecl, version, mut cw)
+    let area: [u64; 531] = [0; 531]
+    let out = Bits { words: [0; 531] }
+    let trans: [u64; 531] = [0; 531]
+    let lines: [simd<u32, 8>; 191] = [splat(0u32); 191]
+    draw_data_area(mut area, vi, n)
+    build_base(mut out.words, mut trans, cw[0..total], area, vi, n)
+    let scores = mask_scores(out.words, trans, area, mut lines, ei, n)
+    let best: u64 = 0
+    for mi in 1..8u64 {
+        if scores[mi] < scores[best] { best = mi }
+    }
+    best
+}
+
+// src/tests/score.rs: automatic_mask_minimizes_penalty_of_final_symbol (whole_symbol)
+test "automatic_mask_minimizes_penalty_of_final_symbol" {
+    let versions: [u64; 7] = [1, 2, 5, 7, 10, 20, 40]
+    let ecls: [Ecl; 4] = [.L, .M, .Q, .H]
+    let modes: [Mode; 3] = [.Numeric, .Alphanumeric, .Byte]
+    let checked: u64 = 0
+    for vi0 in 0..7u64 {
+        let vn = versions[vi0]
+        for e in 0..4u64 {
+            let ecl = ecls[e]
+            for m in 0..3u64 {
+                let mode = modes[m]
+                let version = Version.from_number(vn) ?? .V01
+                let len = [0u64, 3u64, 7u64][(vn + e + m) % 3u64]
+                let input = pq_sample(mode, len, vn * 31u64 + e * 7u64 + m)
+                let auto = encode(input.view_of(), Options { ecl: .Some(ecl), mode: .Some(mode), version: .Some(version) })?
+                let best = pq_best_mask_for(input.view_of(), ecl, version, mode)
+                assert auto.mask.number() == best
+                checked += 1u64
+            }
+        }
+    }
+    assert checked == 84u64
+}

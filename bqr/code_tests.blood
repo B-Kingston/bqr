@@ -1,0 +1,132 @@
+namespace bqr
+
+// Tests for code.blood.
+
+priv fn code_test_blank(size: u64, version: Version) -> QrCode {
+    let bits = Bits { words: [0u64; 531] }
+    QrCode { bits, size, version, ecl: .Q, mask: .Checkerboard, mode: .Byte }
+}
+
+priv fn code_test_make(size: u64, version: Version, seed: u64) -> QrCode {
+    let q = code_test_blank(size, version)
+    let state = seed
+    for y in 0..size {
+        for x in 0..size {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            if (state & 1) != 0 {
+                q.set(y, x, true)
+            }
+        }
+    }
+    q
+}
+
+test "module bits map to rows and words with no row aliasing" {
+    let q = code_test_blank(69, .V13)
+    assert q.size == 69
+    assert !q.is_dark(0, 0)
+    q.set(0, 63, true)
+    assert q.is_dark(0, 63)
+    assert ((q.row_word(0, 0) >> 63) & 1) == 1
+    q.set(0, 64, true)
+    assert q.is_dark(0, 64)
+    assert (q.row_word(0, 1) & 1) == 1
+    q.set(1, 0, true)
+    assert q.is_dark(1, 0)
+    assert (q.row_word(1, 0) & 1) == 1
+    assert (q.row_word(0, 0) & 1) == 0
+    q.set(68, 68, true)
+    assert q.is_dark(68, 68)
+    assert (q.row_word(68, 1) >> 4) & 1 == 1
+    q.toggle(1, 0)
+    assert !q.is_dark(1, 0)
+    assert q.row_word(1, 0) == 0
+    q.toggle(1, 0)
+    assert q.is_dark(1, 0)
+}
+
+test "set and toggle keep the module type and text follows edits" {
+    let q = code_test_make(21, .V01, 3)
+    let before_type = q.module(4, 5).module_type()
+    let before_dark = q.is_dark(4, 5)
+    q.set(4, 5, !before_dark)
+    assert q.is_dark(4, 5) != before_dark
+    assert q.module(4, 5).value() != before_dark
+    assert q.module(4, 5).module_type() == before_type
+    q.toggle(4, 5)
+    assert q.is_dark(4, 5) == before_dark
+    assert q.module(4, 5).module_type() == before_type
+    q.set(4, 5, true)
+    assert q.is_dark(4, 5)
+    q.set(4, 5, false)
+    assert !q.is_dark(4, 5)
+    assert q.module(4, 5).module_type() == before_type
+}
+
+test "get_module answers none outside the symbol" {
+    let q = code_test_make(21, .V01, 9)
+    for y in 0..21 {
+        for x in 0..21 {
+            let m = q.module(y, x)
+            assert q.get_module(y, x) == .Some(m)
+            assert m.value() == q.is_dark(y, x)
+        }
+    }
+    assert q.get_module(0, 21) is .None
+    assert q.get_module(0, 192) is .None
+    assert q.get_module(21, 0) is .None
+    assert q.get_module(21, 21) is .None
+    assert q.get_module(1000, 1000) is .None
+    assert q.get_module(0, 64) is .None
+    assert q.get_module(std.u64.MAX, std.u64.MAX) is .None
+}
+
+test "to_modules returns raw module bytes in row-major order" {
+    let q = code_test_make(21, .V01, 99)
+    let got = q.to_modules()
+    assert got.len() == 21 * 21
+    let expected21 = Vec.with_capacity<u8>(21 * 21)
+    assert got.cap() == expected21.cap()
+    let q65 = QrCode.default(65)?
+    let got65 = q65.to_modules()
+    let expected65 = Vec.with_capacity<u8>(65 * 65)
+    assert got65.len() == 65 * 65
+    assert got65.cap() == expected65.cap()
+    let i: u64 = 0
+    for y in 0..q.size {
+        for x in 0..q.size {
+            let m = q.module(y, x)
+            assert got[i] == m.raw
+            assert (got[i] & 1) == 1 == q.is_dark(y, x)
+            i += 1
+        }
+    }
+    let big = code_test_make(177, .V40, 12345)
+    let big_modules = big.to_modules()
+    assert big_modules.len() == 177 * 177
+    let j: u64 = 0
+    for y in 0..177 {
+        for x in 0..177 {
+            assert big_modules[j] == big.module(y, x).raw
+            j += 1
+        }
+    }
+}
+
+test "clone copies the bits independently" {
+    let a = code_test_make(21, .V01, 5)
+    let b = a.clone()
+    assert a.size == b.size && a.version == b.version
+    assert a.ecl == b.ecl && a.mask == b.mask && a.mode == b.mode
+    for y in 0..21 {
+        for x in 0..21 {
+            assert a.is_dark(y, x) == b.is_dark(y, x)
+        }
+    }
+    a.toggle(10, 10)
+    assert a.is_dark(10, 10) != b.is_dark(10, 10)
+    b.set(11, 11, !b.is_dark(11, 11))
+    assert a.is_dark(11, 11) != b.is_dark(11, 11)
+}

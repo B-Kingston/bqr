@@ -1,0 +1,359 @@
+namespace bqr
+
+// Matrix construction, placement and the bit transpose. Everything is built on
+// the transposed symbol, where a column of modules is a row of bits, and turned
+// once at the end.
+
+/// Sets the bits of `value` in line `line`, its bit 0 at module `at`. `value`
+/// ends inside the line.
+@inline
+priv fn or_bits(mut out: [u64], line: u64, at: u64, value: u64) {
+    let i: u64 = line * 3 + (at >> 6)
+    let s: u64 = at & 63
+    out[i] |= value << s
+    let over: u64 = if s == 0 { 0 } else { value >> (64 - s) }
+    if over != 0 { out[i + 1] |= over }
+}
+
+priv const FINDER_LINES: [u64; 7] = [0x7f, 0x41, 0x5d, 0x5d, 0x5d, 0x41, 0x7f]
+priv const ALIGN_LINES: [u64; 5] = [0x1f, 0x11, 0x15, 0x11, 0x1f]
+
+/// Draws the dark modules of the function patterns, transposed, on an all-light
+/// `out`. Format information stays light. All but the dark module are their own
+/// transpose.
+priv fn draw_patterns(mut out: [u64], vi: u64, n: u64) {
+    for i in 0..7 {
+        let f: u64 = FINDER_LINES[i]
+        or_bits(mut out, i, 0, f)
+        or_bits(mut out, i, n - 7, f)
+        or_bits(mut out, n - 7 + i, 0, f)
+    }
+
+    let t: u64 = 8
+    while t < n - 7 {
+        or_bits(mut out, 6, t, 1)
+        or_bits(mut out, t, 6, 1)
+        t += 2
+    }
+
+    or_bits(mut out, 8, n - 8, 1)
+
+    let count: u64 = ALIGN_COUNTS[vi]
+    let off: u64 = ALIGN_OFFSETS[vi]
+    for j in 0..count {
+        for k in 0..count {
+            if align_drawn(j, k, count) {
+                for i in 0..5 {
+                    or_bits(mut out, ALIGN_CENTERS[off + j] - 2 + i, ALIGN_CENTERS[off + k] - 2, ALIGN_LINES[i])
+                }
+            }
+        }
+    }
+
+    if vi >= 6 {
+        let info: u64 = VERSION_BITS[vi]
+        for i in 0..6 {
+            or_bits(mut out, i, n - 11, (info >> (i * 3)) & 7)
+        }
+        for i in 0..3 {
+            let bits: u64 = 0
+            for j in 0..6 { bits |= ((info >> (j * 3 + i)) & 1) << j }
+            or_bits(mut out, n - 11 + i, 0, bits)
+        }
+    }
+}
+
+/// Sets the bits of all data modules in `area`, all clear before. The area is its
+/// own transpose.
+priv fn draw_data_area(mut area: [u64], vi: u64, n: u64) {
+    let full = [low_mask(n), if n > 64 { low_mask(n - 64) } else { 0 }, if n > 128 { low_mask(n - 128) } else { 0 }]
+    for y in 0..n {
+        if y == 6 { continue }
+        // Finders with their light edge and format information, and column 6.
+        area[y * 3] = full[0] & if y <= 8 || y >= n - 8 { ~0x1ffu64 } else { ~0x40u64 }
+        area[y * 3 + 1] = full[1]
+        area[y * 3 + 2] = full[2]
+        if y <= 8 { clear_bits(mut area, y, n - 8, 0xff) }
+    }
+    let count: u64 = ALIGN_COUNTS[vi]
+    let off: u64 = ALIGN_OFFSETS[vi]
+    for j in 0..count {
+        for k in 0..count {
+            if align_drawn(j, k, count) {
+                for i in 0..5 {
+                    clear_bits(mut area, ALIGN_CENTERS[off + j] - 2 + i, ALIGN_CENTERS[off + k] - 2, 0x1f)
+                }
+            }
+        }
+    }
+    if vi >= 6 {
+        for i in 0..6 { clear_bits(mut area, i, n - 11, 7) }
+        for i in 0..3 { clear_bits(mut area, n - 11 + i, 0, 0x3f) }
+    }
+}
+
+/// Clears the bits of `value` in line `line`, its bit 0 at module `at`.
+@inline
+priv fn clear_bits(mut out: [u64], line: u64, at: u64, value: u64) {
+    let i: u64 = line * 3 + (at >> 6)
+    let s: u64 = at & 63
+    out[i] &= ~(value << s)
+    let over: u64 = if s == 0 { 0 } else { value >> (64 - s) }
+    if over != 0 { out[i + 1] &= ~over }
+}
+
+/// Whether the alignment pattern at grid place `j`, `k` exists: three corners
+/// belong to finders.
+@inline
+priv fn align_drawn(j: u64, k: u64, count: u64) -> bool {
+    !((j == 0 && (k == 0 || k == count - 1)) || (k == 0 && j == count - 1))
+}
+
+/// 64 stream bits from `bitpos`, the first one highest, zero past the end.
+@inline
+priv fn read_stream64(cw: [u8], bitpos: u64) -> u64 {
+    let at: u64 = bitpos >> 3
+    let r: u64 = bitpos & 7
+    if at + 9 <= cw.len() {
+        (std.bytes.load_u64_be(cw, at) << r) | (cw[at + 8].to_u64() >> (8 - r))
+    } else {
+        read_stream64_tail(cw, at, r)
+    }
+}
+
+@cold
+priv fn read_stream64_tail(cw: [u8], at: u64, r: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8 {
+        v = (v << 8) | if at + i < cw.len() { cw[at + i].to_u64() } else { 0 }
+    }
+    v << r
+}
+
+/// Puts bits 0 to 31 of `x` on the even places and bits 32 to 63 on the odd ones.
+@inline
+priv fn interleave_bits(x: u64) -> u64 {
+    let v: u64 = x
+    v = swap_bits(v, 16, 0x0000_0000_ffff_0000)
+    v = swap_bits(v, 8, 0x0000_ff00_0000_ff00)
+    v = swap_bits(v, 4, 0x00f0_00f0_00f0_00f0)
+    v = swap_bits(v, 2, 0x0c0c_0c0c_0c0c_0c0c)
+    swap_bits(v, 1, 0x2222_2222_2222_2222)
+}
+
+/// The inverse of `interleave_bits`.
+@inline
+priv fn separate_bits(x: u64) -> u64 {
+    let v: u64 = x
+    v = swap_bits(v, 1, 0x2222_2222_2222_2222)
+    v = swap_bits(v, 2, 0x0c0c_0c0c_0c0c_0c0c)
+    v = swap_bits(v, 4, 0x00f0_00f0_00f0_00f0)
+    v = swap_bits(v, 8, 0x0000_ff00_0000_ff00)
+    swap_bits(v, 16, 0x0000_0000_ffff_0000)
+}
+
+/// Swaps the bits under `mask` with the ones `by` places higher.
+@inline(always)
+priv fn swap_bits(x: u64, by: u64, mask: u64) -> u64 {
+    let t: u64 = (x ^ (x >> by)) & mask
+    x ^ t ^ (t << by)
+}
+
+/// Spreads the highest bits of `data` over the set bits of `mask`, from the top.
+/// Masks are a few long runs, so this goes run by run.
+@inline
+priv fn deposit_high(mask: u64, data: u64) -> u64 {
+    if mask == std.u64.MAX { return data }
+    let out: u64 = 0
+    let m: u64 = mask
+    let d: u64 = data
+    while m != 0 {
+        let skip: u64 = std.u64.leading_zeros(m)
+        let len: u64 = std.u64.leading_zeros(~(m << skip))
+        let run: u64 = ~(std.u64.MAX >> len)
+        out |= (d & run) >> skip
+        m &= ~(run >> skip)
+        d <<= len
+    }
+    out
+}
+
+/// Writes the codewords into the data columns of the transposed symbol: pairs of
+/// columns from the right, up and down in turn, 32 rows at a time. A pair's bits
+/// are read as one word with the two columns interleaved.
+priv fn place_codewords(mut trans: [u64], codewords: [u8], area: [u64], n: u64) {
+    let chunks: u64 = (n + 31) / 32
+    let pos: u64 = 0
+    let up: bool = true
+    let x: u64 = n - 1
+    while x > 0 {
+        for t in 0..chunks {
+            let c: u64 = if up { chunks - 1 - t } else { t }
+            let word: u64 = c >> 1
+            let shift: u64 = (c & 1) * 32
+            let right: u64 = (area[x * 3 + word] >> shift) & 0xffff_ffff
+            let left: u64 = (area[(x - 1) * 3 + word] >> shift) & 0xffff_ffff
+            if (right | left) == 0 { continue }
+            let data: u64 = read_stream64(codewords, pos)
+            pos += std.u64.popcount(right) + std.u64.popcount(left)
+            // The stream runs from the highest bit down. Going up that is the
+            // row order; going down the word is turned over.
+            let both: u64 = 0
+            if up {
+                both = separate_bits(deposit_high(interleave_bits(left | (right << 32)), data))
+            } else {
+                let mask: u64 = std.u64.reverse_bits(interleave_bits(right | (left << 32)))
+                both = separate_bits(std.u64.reverse_bits(deposit_high(mask, data)))
+                both = (both << 32) | (both >> 32)
+            }
+            trans[x * 3 + word] |= (both >> 32) << shift
+            trans[(x - 1) * 3 + word] |= (both & 0xffff_ffff) << shift
+        }
+        up = !up
+        // Column 6 is the timing pattern.
+        x = if x == 8 { 5 } else if x == 1 { 0 } else { x - 2 }
+    }
+}
+
+/// Draws function patterns and codewords without a mask: `out` by rows and
+/// `trans` by columns. Both start all light.
+priv fn build_base(mut out: [u64], mut trans: [u64], codewords: [u8], area: [u64], vi: u64, n: u64) {
+    draw_patterns(mut trans, vi, n)
+    let cap: u64 = TOTAL_CODEWORDS[vi].to_u64()
+    let len: u64 = if codewords.len() < cap { codewords.len() } else { cap }
+    place_codewords(mut trans, codewords[0..len], area, n)
+    transpose(trans, mut out, n)
+}
+
+/// Writes the columns of `src` as the rows of `dst`, which starts all light, in
+/// blocks of 32 by 32 modules.
+priv fn transpose(src: [u64], mut dst: [u64], n: u64) {
+    let blocks: u64 = (n + 31) / 32
+    for down in 0..blocks {
+        for across in 0..blocks {
+            let a: [u32; 32] = [0; 32]
+            let shift: u64 = across % 2 * 32
+            let rows: u64 = if n - down * 32 < 32 { n - down * 32 } else { 32 }
+            for k in 0..rows {
+                a[k] = (src[(down * 32 + k) * 3 + across / 2] >> shift).to_u32()
+            }
+            transpose32(mut a)
+            let back: u64 = down % 2 * 32
+            let columns: u64 = if n - across * 32 < 32 { n - across * 32 } else { 32 }
+            for k in 0..columns {
+                dst[(across * 32 + k) * 3 + down / 2] |= a[k].to_u64() << back
+            }
+        }
+    }
+}
+
+/// Swaps rows and columns of 32 by 32 bits: the off-diagonal halves change
+/// places, then the quarters inside each half, down to single bits.
+@inline
+priv fn transpose32(mut a: [u32; 32]) {
+    let v0 = std.simd.u32x8.load_slice(a, 0)
+    let v1 = std.simd.u32x8.load_slice(a, 8)
+    let v2 = std.simd.u32x8.load_slice(a, 16)
+    let v3 = std.simd.u32x8.load_slice(a, 24)
+    swap_lines(mut v0, mut v2, 16, 0x0000_ffff)
+    swap_lines(mut v1, mut v3, 16, 0x0000_ffff)
+    swap_lines(mut v0, mut v1, 8, 0x00ff_00ff)
+    swap_lines(mut v2, mut v3, 8, 0x00ff_00ff)
+    std.simd.u32x8.store_slice(transpose_bytes(v0), mut a, 0)
+    std.simd.u32x8.store_slice(transpose_bytes(v1), mut a, 8)
+    std.simd.u32x8.store_slice(transpose_bytes(v2), mut a, 16)
+    std.simd.u32x8.store_slice(transpose_bytes(v3), mut a, 24)
+}
+
+/// Swaps the bits of `lower` under `mask` with those of `upper` `by` places higher.
+@inline(always)
+priv fn swap_lines(mut upper: simd<u32, 8>, mut lower: simd<u32, 8>, by: u32, mask: u32) {
+    let t = ((upper >> splat(by)) ^ lower) & splat(mask)
+    lower = lower ^ t
+    upper = upper ^ (t << splat(by))
+}
+
+/// Swaps rows and columns in each of the four 8 by 8 blocks of eight lines.
+@inline(always)
+priv fn transpose_bytes(lines: simd<u32, 8>) -> simd<u32, 8> {
+    let v = lines
+    let four = std.simd.u32x8.from_array([0x0f0f_0f0f, 0x0f0f_0f0f, 0x0f0f_0f0f, 0x0f0f_0f0f, 0, 0, 0, 0])
+    let t = ((v >> splat(4)) ^ lines_up(v, 16)) & four
+    v = v ^ (t << splat(4)) ^ lines_down(t, 16)
+    let two = std.simd.u32x8.from_array([0x3333_3333, 0x3333_3333, 0, 0, 0x3333_3333, 0x3333_3333, 0, 0])
+    t = ((v >> splat(2)) ^ lines_up(v, 8)) & two
+    v = v ^ (t << splat(2)) ^ lines_down(t, 24)
+    let one = std.simd.u32x8.from_array([0x5555_5555, 0, 0x5555_5555, 0, 0x5555_5555, 0, 0x5555_5555, 0])
+    t = ((v >> splat(1)) ^ lines_up(v, 4)) & one
+    v ^ (t << splat(1)) ^ lines_down(t, 28)
+}
+
+/// Moves every line up by `bytes / 4` lanes.
+@inline(always)
+priv fn lines_up(v: simd<u32, 8>, bytes: u32) -> simd<u32, 8> {
+    from_byte_lanes(std.simd.u8x32.alignr(to_byte_lanes(v), std.simd.u8x32.splat(0), bytes))
+}
+
+/// Moves every line down by `(32 - bytes) / 4` lanes.
+@inline(always)
+priv fn lines_down(v: simd<u32, 8>, bytes: u32) -> simd<u32, 8> {
+    from_byte_lanes(std.simd.u8x32.alignr(std.simd.u8x32.splat(0), to_byte_lanes(v), bytes))
+}
+
+/// Applies mask `mi` and its format information to the rows in `out`.
+priv fn apply_mask(mut out: [u64], area: [u64], ei: u64, mi: u64, n: u64) {
+    let m: u64 = 0
+    for y in 0..n {
+        for w in 0..3 {
+            out[y * 3 + w] ^= MASK_ROWS[mi][m][w] & area[y * 3 + w]
+        }
+        m = if m == 11 { 0 } else { m + 1 }
+    }
+    let down_lo: u64 = FORMAT_LANES[ei].down_lo[mi].to_u64()
+    let down_hi: u64 = FORMAT_LANES[ei].down_hi[mi].to_u64()
+    for i in 0..8 { or_bits(mut out, i, 8, (down_lo >> i) & 1) }
+    for i in 0..7 { or_bits(mut out, n - 7 + i, 8, (down_hi >> i) & 1) }
+    or_bits(mut out, 8, 0, FORMAT_LANES[ei].across_lo[mi].to_u64())
+    or_bits(mut out, 8, n - 8, FORMAT_LANES[ei].across_hi[mi].to_u64())
+}
+
+/// Largest version index whose scratch space is the small kind. Clearing space for
+/// version 40 would be a large share of the work on a small code.
+priv const SMALL_VERSION_LIMIT: u64 = 9
+
+priv fn mask_at(i: u64) -> Mask {
+    Mask.from_number(i) ?? { assert false; .Checkerboard }
+}
+
+priv fn build_core(codewords: [u8], ecl: Ecl, version: Version, forced: Option<Mask>, mut out: Bits) -> Mask {
+    let vi: u64 = version_index(version)
+    let ei: u64 = ecl_index(ecl)
+    let mi: u64 = if vi <= SMALL_VERSION_LIMIT {
+        // 57 lines, and the light ones around them for scoring.
+        let trans: [u64; 171] = [0; 171]
+        let area: [u64; 171] = [0; 171]
+        let lines: [simd<u32, 8>; 71] = [splat(0); 71]
+        build_in(codewords, vi, ei, forced, mut trans, mut area, mut lines, mut out.words)
+    } else {
+        let trans: [u64; 531] = [0; 531]
+        let area: [u64; 531] = [0; 531]
+        let lines: [simd<u32, 8>; 191] = [splat(0); 191]
+        build_in(codewords, vi, ei, forced, mut trans, mut area, mut lines, mut out.words)
+    }
+    mask_at(mi)
+}
+
+/// Builds the symbol in `out` with all-light scratch space for its size, and
+/// returns the number of the mask.
+@inline(never)
+priv fn build_in(codewords: [u8], vi: u64, ei: u64, forced: Option<Mask>, mut trans: [u64], mut area: [u64], mut lines: [simd<u32, 8>], mut out: [u64]) -> u64 {
+    let n: u64 = VERSION_SIZES[vi]
+    draw_data_area(mut area, vi, n)
+    build_base(mut out, mut trans, codewords, area, vi, n)
+    let mi: u64 = match forced {
+        .Some(m) => (m).number(),
+        .None => best_mask(out, trans, area, mut lines, ei, n),
+    }
+    apply_mask(mut out, area, ei, mi, n)
+    mi
+}

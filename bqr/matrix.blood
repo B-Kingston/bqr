@@ -1,0 +1,128 @@
+namespace bqr
+
+// The signatures below are the contract with the rest of the package.
+
+/// An all-light matrix.
+priv fn Bits.new() -> Bits { Bits { words: [0; 531] } }
+
+/// Draws the whole symbol into `out`, which starts all light, and returns the mask used: `forced` when
+/// given, otherwise the lowest-scoring one, lowest number first on a tie.
+/// `codewords` is what `codewords_into` wrote.
+priv fn build_matrix(codewords: [u8], ecl: Ecl, version: Version, forced: Option<Mask>, mut out: Bits) -> Mask {
+    build_core(codewords, ecl, version, forced, mut out)
+}
+
+/// Writes the module-type index (0..7, the argument `ModuleType.from_u8`
+/// takes) for columns `x0..x1` of row `y` into `out[0..x1-x0]`.
+/// `out` starts zeroed (Data). Shared by `module_type_at` and `to_modules`.
+priv fn types_span(version: Version, y: u64, x0: u64, x1: u64, mut out: [u8]) {
+    let vi: u64 = version_index(version)
+    let n: u64 = VERSION_SIZES[vi]
+
+    // Fill in reverse priority order so higher-priority regions overwrite.
+    // FinderPattern
+    if y <= 6u64 {
+        span_set(mut out, 1u8, 0u64, 7u64, x0, x1)
+        span_set(mut out, 1u8, n - 7u64, n, x0, x1)
+    } else if y >= n - 7u64 {
+        span_set(mut out, 1u8, 0u64, 7u64, x0, x1)
+    }
+
+    // Timing
+    if y == 6u64 {
+        span_set(mut out, 3u8, 8u64, n - 7u64, x0, x1)
+    }
+    if y >= 8u64 && y <= n - 8u64 {
+        span_set(mut out, 3u8, 6u64, 7u64, x0, x1)
+    }
+
+    // DarkModule
+    if y == n - 8u64 {
+        span_set(mut out, 6u8, 8u64, 9u64, x0, x1)
+    }
+
+    // Alignment
+    if vi >= 1u64 {
+        let count: u64 = ALIGN_COUNTS[vi]
+        if count > 0u64 {
+            let base: u64 = ALIGN_OFFSETS[vi]
+            let last: u64 = count - 1u64
+            let ylo: u64 = if y >= 2u64 { y - 2u64 } else { 0u64 }
+            let yhi: u64 = y + 2u64
+            let iy: u64 = 100u64
+            let k: u64 = 0u64
+            while k < count {
+                let g: u64 = ALIGN_CENTERS[base + k]
+                if g >= ylo && g <= yhi { iy = k }
+                k += 1u64
+            }
+            if iy < count {
+                let ix: u64 = 0u64
+                while ix < count {
+                    if !((iy == 0u64 && (ix == last || ix == 0u64)) || (iy == last && ix == 0u64)) {
+                        let cx: u64 = ALIGN_CENTERS[base + ix]
+                        span_set(mut out, 2u8, cx - 2u64, cx + 3u64, x0, x1)
+                    }
+                    ix += 1u64
+                }
+            }
+        }
+    }
+
+    // Version
+    if vi >= 6u64 {
+        if y <= 5u64 {
+            span_set(mut out, 5u8, n - 11u64, n - 8u64, x0, x1)
+        }
+        if y >= n - 11u64 && y <= n - 9u64 {
+            span_set(mut out, 5u8, 0u64, 6u64, x0, x1)
+        }
+    }
+
+    // Empty
+    if y <= 7u64 || y >= n - 8u64 {
+        span_set(mut out, 7u8, 7u64, 8u64, x0, x1)
+    }
+    if y == 7u64 {
+        span_set(mut out, 7u8, 0u64, 8u64, x0, x1)
+        span_set(mut out, 7u8, n - 8u64, n, x0, x1)
+    }
+    if y == n - 8u64 {
+        span_set(mut out, 7u8, 0u64, 8u64, x0, x1)
+    }
+    if y <= 7u64 {
+        span_set(mut out, 7u8, n - 8u64, n - 7u64, x0, x1)
+    }
+
+    // Format
+    if y == 8u64 {
+        span_set(mut out, 4u8, 0u64, 6u64, x0, x1)
+        span_set(mut out, 4u8, 7u64, 9u64, x0, x1)
+        span_set(mut out, 4u8, n - 8u64, n, x0, x1)
+    }
+    if y <= 5u64 || y == 7u64 || y == 8u64 || y >= n - 7u64 {
+        span_set(mut out, 4u8, 8u64, 9u64, x0, x1)
+    }
+}
+
+priv fn span_set(mut out: [u8], ty: u8, from: u64, to: u64, x0: u64, x1: u64) {
+    let lo: u64 = if from > x0 { from } else { x0 }
+    let hi: u64 = if to < x1 { to } else { x1 }
+    if lo < hi {
+        let i: u64 = lo - x0
+        let end: u64 = hi - x0
+        while i < end {
+            out[i] = ty
+            i += 1u64
+        }
+    }
+}
+
+/// What the module at row `y`, column `x` is for. Both are below the width.
+priv fn module_type_at(version: Version, y: u64, x: u64) -> ModuleType {
+    let vi: u64 = version_index(version)
+    if y >= VERSION_SIZES[vi] || x >= VERSION_SIZES[vi] { return .Data }
+    let one: [u8; 1] = [0u8; 1]
+    types_span(version, y, x, x + 1u64, mut one)
+    ModuleType.from_u8(one[0]) ?? .Data
+}

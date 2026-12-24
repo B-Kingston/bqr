@@ -1,0 +1,13 @@
+/// The README and AGENTS examples, compiled and exercised by `example_tests.blood`.
+Package {
+    name: "examples"
+    version: "0.1.0"
+    src: "."
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: [.Env, .Fs, .Stdio, .Process]
+    deps: [
+        Dep { name: "bqr", caps: [] }
+        Dep { name: "bqr.image", caps: [] }
+        Dep { name: "bqr.io", caps: [.Env, .Fs, .Stdio] }
+    ]
+}

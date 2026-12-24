@@ -1,0 +1,376 @@
+namespace conform
+
+priv fn hex_bytes(s: str) -> Vec<u8> {
+    if s == "." { return Vec.new() }
+    match (try { std.enc.hex_decode_vec(s)? }) {
+        .Ok(v) => move v,
+        .Err(_) => Vec.new(),
+    }
+}
+
+priv fn hex_text(s: str) -> str {
+    let b: Vec<u8> = hex_bytes(s)
+    match (try { std.text.from_utf8(b)? }) {
+        .Ok(t) => move t,
+        .Err(_) => "",
+    }
+}
+
+priv fn err_hex(msg: str) -> str {
+    let b: Vec<u8> = std.bytes.of_str(msg)
+    "err ${std.enc.hex_str(b.view_of())}"
+}
+
+priv fn ecl_name(e: bqr.Ecl) -> str {
+    match e { .L => "L", .M => "M", .Q => "Q", .H => "H" }
+}
+
+priv fn mode_name(m: bqr.Mode) -> str {
+    match m { .Numeric => "N", .Alphanumeric => "A", .Byte => "B" }
+}
+
+priv fn options_of(f: Vec<str>) -> bqr.Options {
+    let o = bqr.Options {}
+    o.ecl = if f[2] == "L" { .Some(.L) } else if f[2] == "M" { .Some(.M) } else if f[2] == "Q" { .Some(.Q) } else if f[2] == "H" { .Some(.H) } else { .None }
+    o.version = bqr.Version.from_number((try std.text.parse_u64(f[3])).ok() ?? 0)
+    o.mode = if f[4] == "N" { .Some(.Numeric) } else if f[4] == "A" { .Some(.Alphanumeric) } else if f[4] == "B" { .Some(.Byte) } else { .None }
+    o.mask = bqr.Mask.from_number((try std.text.parse_u64(f[5])).ok() ?? 99)
+    o
+}
+
+priv fn shape_of(i: u64) -> bqr.Shape {
+    if i == 1u64 { .Circle } else if i == 2u64 { .RoundedSquare } else if i == 3u64 { .Vertical } else if i == 4u64 { .Horizontal } else if i == 5u64 { .Diamond } else { .Square }
+}
+
+priv fn image_background_shape_of(s: str) -> bqr.ImageBackgroundShape {
+    if s == "C" { .Circle } else if s == "R" { .RoundedSquare } else { .Square }
+}
+
+// Builds render Options from the 10 render fields starting at index 6.
+priv fn render_options(f: Vec<str>) -> bqr.image.Options {
+    let svg = bqr.SvgOptions.default()
+    if f[6] != "-" {
+        svg.margin = (try std.text.parse_u64(f[6])).ok() ?? 4u64
+    }
+    if f[7] != "-" {
+        svg.module_color = bqr.Color.from_text(hex_text(f[7]))
+    }
+    if f[8] != "-" {
+        svg.background_color = bqr.Color.from_text(hex_text(f[8]))
+    }
+    if f[9] != "-" {
+        for item in f[9].split(",") {
+            if item.len() == 0u64 { continue }
+            let parts: Vec<str> = item.split(":")
+            let idx: u64 = (try std.text.parse_u64(parts[0])).ok() ?? 0u64
+            if parts.len() > 1u64 {
+                let col = bqr.Color.from_text(hex_text(parts[1]))
+                svg.shapes.push(bqr.ShapeLayer { shape: shape_of(idx), color: .Some(move col) })
+            } else {
+                svg.shapes.push(bqr.ShapeLayer { shape: shape_of(idx), color: .None })
+            }
+        }
+    }
+    if f[10] != "-" {
+        svg.image = .Some(hex_text(f[10]))
+    }
+    if f[11] != "-" {
+        svg.image_background_color = bqr.Color.from_text(hex_text(f[11]))
+    }
+    if f[12] != "-" {
+        svg.image_background_shape = image_background_shape_of(f[12])
+    }
+    if f[13] != "-" {
+        svg.image_size = .Some((try std.num.parse_f64(f[13])).ok() ?? 0.0f64)
+    }
+    if f[14] != "-" {
+        svg.image_gap = .Some((try std.num.parse_f64(f[14])).ok() ?? 0.0f64)
+    }
+    if f[15] != "-" {
+        let parts: Vec<str> = f[15].split(",")
+        if parts.len() == 2u64 {
+            let x = (try std.num.parse_f64(parts[0])).ok() ?? 0.0f64
+            let y = (try std.num.parse_f64(parts[1])).ok() ?? 0.0f64
+            svg.image_position = .Some((x, y))
+        }
+    }
+    if f.len() >= 18u64 {
+        bqr.image.Options {
+            svg: move svg,
+            fit_width: if f[16] == "-" { .None } else { .Some((try std.text.parse_u64(f[16])).ok() ?? 0u64) },
+            fit_height: if f[17] == "-" { .None } else { .Some((try std.text.parse_u64(f[17])).ok() ?? 0u64) },
+        }
+    } else {
+        bqr.image.Options { svg: move svg }
+    }
+}
+
+priv fn answer_qr_text(line: str) -> str {
+    let f: Vec<str> = line.split(" ")
+    if f.len() < 6 { return "bad arity" }
+    let input: Vec<u8> = hex_bytes(f[1])
+    match (try { bqr.encode(input, options_of(f))? }) {
+        .Ok(q) => {
+            if f[0] == "text" {
+                let t: str = if f[6] == "ascii" { q.to_ascii() } else { q.to_text() }
+                return "ok ${std.enc.hex_str(t)}"
+            }
+            "ok ${q.size()} ${q.version.number()} ${ecl_name(q.ecl)} ${q.mask.number()} ${mode_name(q.mode)} ${std.enc.hex_str(q.to_modules())}"
+        }
+        .Err(e) => match e {
+            .EncodedData => "err EncodedData",
+            .SpecifiedVersion => "err SpecifiedVersion",
+            .SpecifiedMode => "err SpecifiedMode",
+            .InvalidSize => "err InvalidSize",
+        },
+    }
+}
+
+priv fn build_qr(f: Vec<str>) -> Option<bqr.QrCode> {
+    if f.len() < 6u64 { return .None }
+    let input: Vec<u8> = hex_bytes(f[1])
+    match (try { bqr.encode(input, options_of(f))? }) {
+        .Ok(q) => .Some(move q),
+        .Err(_) => .None,
+    }
+}
+
+priv fn answer_svg(line: str) -> str {
+    let f: Vec<str> = line.split(" ")
+    if f.len() != 16u64 { return "bad arity" }
+    let q: bqr.QrCode = match build_qr(f) {
+        .Some(q) => q,
+        .None => return err_hex("qr error"),
+    }
+    let o: bqr.image.Options = render_options(f)
+    let svg: str = bqr.to_svg(q, o.svg)
+    "ok ${std.enc.hex_str(svg)}"
+}
+
+priv fn png_request(line: str) -> Result<(bqr.QrCode, bqr.image.Options), str> {
+    let f: Vec<str> = line.split(" ")
+    if f.len() != 18u64 { return .Err("bad arity") }
+    match build_qr(f) {
+        .Some(q) => .Ok((move q, render_options(f))),
+        .None => .Err("qr error"),
+    }
+}
+
+priv fn answer_png(line: str) -> str {
+    let (q, o) = match png_request(line) {
+        .Ok(v) => v,
+        .Err(msg) => return if msg == "qr error" { err_hex(msg) } else { msg },
+    }
+    match (try { bqr.image.to_pixmap_report(q, o)? }) {
+        .Ok(rep) => {
+            let p = rep.pixmap
+            "ok ${p.width} ${p.height} ${std.enc.hex_str(p.pixels.view_of())}"
+        }
+        .Err(e) => err_hex(e.message()),
+    }
+}
+
+priv fn answer_pngsize(line: str) -> str {
+    let (q, o) = match png_request(line) {
+        .Ok(v) => v,
+        .Err(msg) => return if msg == "qr error" { err_hex(msg) } else { msg },
+    }
+    match (try { bqr.image.to_png_report(q, o)? }) {
+        .Ok(rep) => "ok ${rep.png.len()}",
+        .Err(e) => err_hex(e.message()),
+    }
+}
+
+priv fn answer_makepng(line: str) -> str needs { std.sys.Fs } {
+    let f: Vec<str> = line.split(" ")
+    if f.len() != 19u64 { return "bad arity" }
+    let path: str = f[0].clone()
+    let shifted: Vec<str> = Vec.new()
+    shifted.push("png")
+    let i: u64 = 1u64
+    while i < 19u64 {
+        shifted.push(f[i].clone())
+        i += 1u64
+    }
+    let q: bqr.QrCode = match build_qr(shifted) {
+        .Some(q) => q,
+        .None => return err_hex("qr error"),
+    }
+    let o: bqr.image.Options = render_options(shifted)
+    match (try { bqr.image.to_png_report(q, o)? }) {
+        .Ok(rep) => {
+            let bytes = rep.png.into_vec()
+            match (try { std.sys.Fs.write(path, bytes)? }) {
+                .Ok(_) => "ok",
+                .Err(_) => err_hex("io error"),
+            }
+        }
+        .Err(e) => err_hex(e.message()),
+    }
+}
+
+priv fn bench_render(case: str, n: u64) -> str needs { std.sys.Clock } {
+    let input: Vec<u8> = Vec.new()
+    for b in b"fast_qr bench" { input.push(b) }
+    let terminal: bool = case.starts_with("render-terminal-v")
+    let modules: bool = case.starts_with("render-modules-v")
+    let png: bool = case.starts_with("render-png-v")
+    let pixmap: bool = case.starts_with("render-pixmap-v")
+    let svg_square: bool = case.starts_with("render-svg-square-v")
+    let svg_rounded: bool = case.starts_with("render-svg-rounded-v")
+    let suffix: str = if terminal { case.replace("render-terminal-v", "") }
+        else if modules { case.replace("render-modules-v", "") }
+        else if png { case.replace("render-png-v", "") }
+        else if pixmap { case.replace("render-pixmap-v", "") }
+        else if svg_square { case.replace("render-svg-square-v", "") }
+        else { case.replace("render-svg-rounded-v", "") }
+    let vn: u64 = (try std.text.parse_u64(suffix)).ok() ?? 3
+    let o = bqr.Options { ecl: .Some(.M), version: bqr.Version.from_number(vn) }
+    let q = match (try { bqr.encode(input, o)? }) {
+        .Ok(code) => code,
+        .Err(_) => return "blood $case $n 0 0",
+    }
+    let svg_o: bqr.SvgOptions = if svg_rounded {
+        bqr.SvgOptions.default().with_shape(.RoundedSquare)
+    } else {
+        bqr.SvgOptions.default()
+    }
+    let img_o: bqr.image.Options = bqr.image.Options { svg: bqr.SvgOptions.default() }
+    let sum: u64 = 0
+    let start: u64 = std.sys.Clock.now()
+    for i in 0..n {
+        if terminal {
+            let s: str = q.to_text()
+            sum ^= std.u64.black_box(s.byte(s.len() - 1).to_u64() ^ s.len())
+        } else if modules {
+            let m: Vec<u8> = q.to_modules()
+            sum ^= std.u64.black_box(m[i % m.len()].to_u64() ^ m.len())
+        } else if png {
+            let png_rep: bqr.image.PngReport = match (try { bqr.image.to_png_report(q, img_o)? }) {
+                .Ok(r) => r,
+                .Err(_) => return "blood $case $n 0 0",
+            }
+            sum ^= std.u64.black_box(png_rep.png.len())
+        } else if pixmap {
+            let rep: bqr.image.PixmapReport = match (try { bqr.image.to_pixmap_report(q, img_o)? }) {
+                .Ok(r) => r,
+                .Err(_) => return "blood $case $n 0 0",
+            }
+            sum ^= std.u64.black_box(rep.pixmap.pixels.len())
+        } else if svg_square || svg_rounded {
+            let s: str = bqr.to_svg(q, svg_o)
+            sum ^= std.u64.black_box(s.byte(s.len() - 1).to_u64() ^ s.len())
+        }
+    }
+    let spent: u64 = std.sys.Clock.now() - start
+    "blood $case $n $spent ${sum & 1}"
+}
+
+priv fn known_case(case: str) -> bool {
+    if case.starts_with("render-terminal-v") || case.starts_with("render-modules-v")
+        || case.starts_with("render-png-v") || case.starts_with("render-pixmap-v")
+        || case.starts_with("render-svg-square-v") || case.starts_with("render-svg-rounded-v") {
+        return true
+    }
+    let warm: str = case.replace("-cold", "")
+    let base: str = warm.replace("-mask0", "")
+    if base == "payload" || base == "full-v40" || base == "numeric" || base == "alphanumeric" {
+        return true
+    }
+    let n: u64 = (try std.text.parse_u64(base.replace("v", ""))).ok() ?? 0
+    n >= 1 && n <= 40
+}
+
+/// Times `n` codes. `-mask0` after the case forces mask 0; `-cold` after that
+/// clears the caches before each code, as a program that rarely makes one sees it.
+priv fn bench(case: str, n: u64) -> str needs { std.sys.Clock } {
+    if case.starts_with("render-") {
+        return bench_render(case, n)
+    }
+    let input: Vec<u8> = Vec.new()
+    let o = bqr.Options { ecl: .Some(.M) }
+    let cold: bool = case.ends_with("-cold")
+    let warm: str = case.replace("-cold", "")
+    let forced: bool = warm.ends_with("-mask0")
+    let base: str = warm.replace("-mask0", "")
+    if base == "payload" {
+        for b in b"bench:1:http://192.0.2.200:30000#0042" { input.push(b) }
+    } else if base == "full-v40" {
+        for _ in 0..2300 { input.push(97) }
+    } else if base == "numeric" {
+        while input.len() < 1000 {
+            for b in b"1234567890" {
+                if input.len() < 1000 { input.push(b) }
+            }
+        }
+    } else if base == "alphanumeric" {
+        while input.len() < 1000 {
+            for b in b"ALPHANUMERIC" {
+                if input.len() < 1000 { input.push(b) }
+            }
+        }
+    } else {
+        for b in b"fast_qr bench" { input.push(b) }
+        o.version = bqr.Version.from_number((try std.text.parse_u64(base.replace("v", ""))).ok() ?? 0)
+    }
+    if forced { o.mask = .Some(.Checkerboard) }
+    // Larger than the last-level cache of the machines this runs on.
+    let other: Vec<u64> = Vec.new()
+    if cold { for i in 0..4_000_000 { other.push(i) } }
+    let sum: u64 = 0
+    let spent: u64 = 0
+    let start: u64 = std.sys.Clock.now()
+    for i in 0..n {
+        if cold {
+            let at: u64 = 0
+            while at < other.len() {
+                other[at] ^= i
+                at += 8
+            }
+            start = std.sys.Clock.now()
+        }
+        input[0] = std.u8.black_box(input[0])
+        if (try { bqr.encode(input, o)? }).ok() is .Some(q) {
+            sum ^= std.u64.black_box(q.row_word(i % q.size(), 0))
+        }
+        if cold { spent += std.sys.Clock.now() - start }
+    }
+    if !cold { spent = std.sys.Clock.now() - start }
+    if other.len() > 0 { sum ^= std.u64.black_box(other[0]) }
+    "blood $case $n $spent ${sum & 1}"
+}
+
+fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let args: Vec<str> = std.os.args()
+    let out: str = ""
+    if args.len() >= 2 {
+        if !known_case(args[0]) { return 2 }
+        out = bench(args[0], (try std.text.parse_u64(args[1])).ok() ?? 1)
+        out.push("\n")
+    } else {
+        let .Ok(bytes) = (try { std.sys.Stdio.read_all_bytes(1_000_000_000)? }) else { return 1 }
+        let .Ok(text) = (try { bytes.to_str()? }) else { return 1 }
+        for line in text.split("\n") {
+            if line.len() == 0 { continue }
+            let cmd: str = if line.starts_with("pngsize ") { "pngsize" }
+                else if line.starts_with("makepng ") { "makepng" }
+                else if line.starts_with("svg ") { "svg" }
+                else if line.starts_with("png ") { "png" }
+                else { "qr" }
+            if cmd == "pngsize" {
+                out.push(answer_pngsize(line))
+            } else if cmd == "makepng" {
+                out.push(answer_makepng(line))
+            } else if cmd == "svg" {
+                out.push(answer_svg(line))
+            } else if cmd == "png" {
+                out.push(answer_png(line))
+            } else {
+                out.push(answer_qr_text(line))
+            }
+            out.push("\n")
+        }
+    }
+    if (try { std.sys.Stdio.write_out(out)? }) is .Err(_) { return 1 }
+    0
+}

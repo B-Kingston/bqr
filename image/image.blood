@@ -1,0 +1,623 @@
+namespace bqr.image
+
+// Renders bqr.QrCode to pixels and PNG using fast_qr 0.15.0's ImageBuilder
+// geometry and tiny-skia drawing rules. Embedded pictures are decoded by default
+// like fast_qr; data URIs, caller bytes (fast_qr's resvg may read local paths,
+// bqr.image never touches files) and nested SVG resolve in embed*.blood.
+// Skipped or broken pictures draw the background rect and record a notice.
+// Custom bqr.Shape.Command layers fail with Error.UnsupportedShape; use bqr.to_svg or fast_qr.
+
+/// The single allocation limit: at most 134,217,728 pixels (128 Mi pixels, about
+/// 512 MiB of RGBA output; 8193x8193 fits, the square cap is 11585x11585).
+/// Larger output dimensions fail with Error.TooLarge before any allocation.
+pub const MAX_PIXELS: u64 = 134_217_728
+/// Overflow guard for extreme margins: margin*2 + module width above this
+/// limit fails with Error.TooLarge before dimension arithmetic or allocation.
+pub const MAX_MODULE_SIDE: u64 = 4_000_000
+
+/// Why an image could not be rendered. The ZeroSize text matches fast_qr.
+@derive(Copy, Eq)
+pub enum Error {
+    ZeroSize { width: u64, height: u64 }
+    TooLarge { width: u64, height: u64 }
+    UnsupportedShape
+    UnsupportedSvgFeature { feature: SvgFeature }
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .ZeroSize { width, height } => "Failed to create a ${width}x${height} pixmap",
+        .TooLarge { width, height } => "Failed to create a ${width}x${height} pixmap",
+        .UnsupportedShape => "Custom Shape.Command layers are not supported by this rasterizer; use bqr.to_svg or fast_qr's ImageBuilder",
+        .UnsupportedSvgFeature { feature } => {
+            let out = "Unsupported SVG feature: "
+            out.push(std.text.show(feature))
+            out
+        },
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) { out.push(e.message()) }
+}
+
+/// Options: every SvgBuilder option plus fast_qr's fit_width / fit_height bounds.
+/// `image_size` sets the logo width in modules; test decoding when choosing a size,
+/// especially at low ECL.
+/// Custom `bqr.Shape.Command` layers are rejected with the documented
+/// `Error.UnsupportedShape` because this rasterizer has no arbitrary SVG path parser;
+/// use `bqr.to_svg` or fast_qr's ImageBuilder for custom shape commands.
+pub struct Options {
+    pub svg: bqr.SvgOptions = bqr.SvgOptions.default()
+    pub fit_width: Option<u64> = .None
+    pub fit_height: Option<u64> = .None
+    /// Bytes standing in for the local file named by `svg.image` (see embed.blood).
+    /// fast_qr's usvg opens local href files; bqr.image never does: read with
+    /// bqr.io.read_image_file and pass the bytes here.
+    pub image_bytes: Option<Vec<u8>> = .None
+}
+
+pub fn Options.default() -> Options { Options {} }
+
+pub fn Options.with_svg(move o: Options, move svg: bqr.SvgOptions) -> Options {
+    let out = move o
+    out.svg = svg
+    out
+}
+
+pub fn Options.with_fit_width(move o: Options, width: u64) -> Options {
+    let out = move o
+    out.fit_width = .Some(width)
+    out
+}
+
+pub fn Options.with_fit_height(move o: Options, height: u64) -> Options {
+    let out = move o
+    out.fit_height = .Some(height)
+    out
+}
+
+/// Straight (non-premultiplied) RGBA8 pixels, row-major, as resvg's demultiply yields them:
+/// four bytes `R,G,B,A` per pixel. This differs from fast_qr's tiny_skia::Pixmap, whose public
+/// pixels are premultiplied RGBA8; this Blood type is straight RGBA8 by design.
+pub struct Pixmap {
+    /// Image width in pixels.
+    pub width: u64
+    /// Image height in pixels.
+    pub height: u64
+    /// `width * height * 4` straight RGBA8 bytes.
+    pub pixels: Vec<u8>
+}
+
+/// Premultiplied RGBA8 colour (tiny-skia's Pixel). Also stored as 4 bytes in buffers.
+@derive(Copy, Eq)
+priv struct Premul {
+    r: u8
+    g: u8
+    b: u8
+    a: u8
+}
+
+priv fn premul_of(c: Rgba) -> Premul {
+    if c.a == 255u8 {
+        return Premul { r: c.r, g: c.g, b: c.b, a: 255u8 }
+    }
+    if c.a == 0u8 {
+        return Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+    }
+    Premul {
+        r: premul_u8(c.r, c.a),
+        g: premul_u8(c.g, c.a),
+        b: premul_u8(c.b, c.a),
+        a: c.a,
+    }
+}
+
+@inline
+priv fn premul_u8(c: u8, a: u8) -> u8 {
+    if a == 255u8 { return c }
+    let prod: u32 = c.to_u32() * a.to_u32() + 128u32
+    ((prod + (prod >> 8u32)) >> 8u32).to_u8()
+}
+
+@inline
+priv fn div255(v: u32) -> u32 { (v + 255u32) >> 8u32 }
+
+// tiny-skia's PremultipliedColorU8::demultiply: opaque unchanged; alpha 0
+// divides by zero, where Rust's saturating float-to-u8 cast maps 0/0 to 0 and
+// a nonzero premultiplied channel to 255 (matching bicubic overshoot pixels).
+priv fn demultiply(p: Premul) -> Rgba {
+    if p.a == 255u8 { return Rgba { r: p.r, g: p.g, b: p.b, a: 255u8 } }
+    if p.a == 0u8 {
+        return Rgba {
+            r: if p.r == 0u8 { 0u8 } else { 255u8 },
+            g: if p.g == 0u8 { 0u8 } else { 255u8 },
+            b: if p.b == 0u8 { 0u8 } else { 255u8 },
+            a: 0u8,
+        }
+    }
+    let a: f64 = p.a.to_f64() / 255.0f64
+    let rv: f64 = p.r.to_f64() / a + 0.5f64
+    let gv: f64 = p.g.to_f64() / a + 0.5f64
+    let bv: f64 = p.b.to_f64() / a + 0.5f64
+    Rgba {
+        r: if rv >= 255.0f64 { 255u8 } else if rv <= 0.0f64 { 0u8 } else { rv.to_i32().to_u8() },
+        g: if gv >= 255.0f64 { 255u8 } else if gv <= 0.0f64 { 0u8 } else { gv.to_i32().to_u8() },
+        b: if bv >= 255.0f64 { 255u8 } else if bv <= 0.0f64 { 0u8 } else { bv.to_i32().to_u8() },
+        a: p.a,
+    }
+}
+
+@derive(Copy)
+priv struct Layer {
+    shape: bqr.Shape
+    color: Option<Rgba>
+    stroke: Option<Rgba>
+}
+
+priv fn build_layers(svg: bqr.SvgOptions) -> Vec<Layer> fails { Error } {
+    let out: Vec<Layer> = Vec.new()
+    let count: u64 = if svg.shapes.len() == 0u64 { 1u64 } else { svg.shapes.len() }
+    let i: u64 = 0u64
+    while i < count {
+        let shape: bqr.Shape = if svg.shapes.len() == 0u64 { .Square } else {
+            match svg.shapes.get_view(i) {
+                .Some(layer) => layer.shape,
+                .None => .Square,
+            }
+        }
+        if shape is .Command(_) { fail Error.UnsupportedShape }
+        let has_color: bool = svg.shapes.len() != 0u64 && svg.shapes.get_view(i) is .Some(layer) && layer.color is .Some(c)
+        let col: Option<Rgba> = if has_color {
+            match svg.shapes.get_view(i) {
+                .Some(layer) => match layer.color {
+                    .Some(c) => parse_fill(c.to_str()),
+                    .None => parse_fill(svg.module_color.to_str()),
+                },
+                .None => parse_fill(svg.module_color.to_str()),
+            }
+        } else {
+            parse_fill(svg.module_color.to_str())
+        }
+        let strk: Option<Rgba> = if shape is .RoundedSquare {
+            if has_color {
+                match svg.shapes.get_view(i) {
+                    .Some(layer) => match layer.color {
+                        .Some(c) => parse_stroke(c.to_str()),
+                        .None => parse_stroke(svg.module_color.to_str()),
+                    },
+                    .None => parse_stroke(svg.module_color.to_str()),
+                }
+            } else {
+                parse_stroke(svg.module_color.to_str())
+            }
+        } else { .None }
+        out.push(Layer { shape, color: col, stroke: strk })
+        i += 1u64
+    }
+    out
+}
+
+priv fn uses_only_square(layers: [Layer]) -> bool {
+    let i: u64 = 0u64
+    while i < layers.len() {
+        if !(layers[i].shape is .Square) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn last_painted(layers: [Layer]) -> Option<Rgba> {
+    let found: Option<Rgba> = .None
+    let i: u64 = 0u64
+    while i < layers.len() {
+        match layers[i].color {
+            .Some(c) => found = .Some(c),
+            .None => {},
+        }
+        i += 1u64
+    }
+    found
+}
+
+// Rounds a transformed module-coordinate edge exactly as tiny-skia's non-AA LineEdge does:
+// scale 64, truncate to i32, then fdot6::round = (x + 32) >> 6.
+@inline
+priv fn edge_round(k: u64, factor: f32) -> i32 {
+    let v: f32 = k.to_f32() * factor
+    let x64: i32 = (v * 64.0f32).to_i32()
+    (x64 + 32i32) >> 6i32
+}
+
+@inline
+priv fn row_dark_bits(q: bqr.QrCode, n: u64, y: u64, wi: u64) -> u64 {
+    let base: u64 = wi * 64u64
+    if base >= n { return 0u64 }
+    let rem: u64 = n - base
+    let mask: u64 = if rem >= 64u64 { std.u64.MAX } else { (1u64 << rem) - 1u64 }
+    q.row_word(y, wi) & mask
+}
+
+@inline
+priv fn clamp_edge(e: i32, limit: u64) -> u64 {
+    if e <= 0i32 { 0u64 }
+    else if e.to_u64() >= limit { limit }
+    else { e.to_u64() }
+}
+
+@derive(Copy)
+priv struct Dims {
+    factor: f32
+    width: u64
+    height: u64
+    modules: u64
+}
+
+priv fn compute_dims(q: bqr.QrCode, options: Options) -> Dims fails { Error } {
+    let margin: u64 = options.svg.margin
+    let modules: u64 = margin.saturating_mul(2u64).saturating_add(q.size())
+    if modules > MAX_MODULE_SIDE {
+        fail Error.TooLarge { width: modules, height: modules }
+    }
+    let wf: f32 = modules.to_f32()
+    let factor: f32 = match (options.fit_width, options.fit_height) {
+        (.Some(fw), .Some(fh)) => {
+            let a: f32 = fw.to_f32() / wf
+            let b: f32 = fh.to_f32() / wf
+            if a < b { a } else { b }
+        }
+        (.Some(fw), .None) => fw.to_f32() / wf
+        (.None, .Some(fh)) => fh.to_f32() / wf
+        (.None, .None) => 1.0f32
+    }
+    let width: u64 = (wf * factor).to_u32().to_u64()
+    let height: u64 = width
+    if width == 0u64 || height == 0u64 {
+        fail Error.ZeroSize { width, height }
+    }
+    if width > MAX_PIXELS / height {
+        fail Error.TooLarge { width, height }
+    }
+    Dims { factor, width, height, modules }
+}
+
+// Blends premultiplied source with coverage c (0..255) over dest, matching tiny-skia's
+// lowp pipeline: opaque source uses Lerp1Float; translucent source uses Scale1Float + SourceOver.
+@inline
+priv fn blend_cov(d: Premul, s: Premul, c: u8) -> Premul {
+    if c == 0u8 { return d }
+    let ci: u32 = c.to_u32()
+    if s.a == 255u8 {
+        if ci >= 255u32 { return s }
+        let nr: u32 = (d.r.to_u32() * (255u32 - ci) + s.r.to_u32() * ci + 255u32) >> 8u32
+        let ng: u32 = (d.g.to_u32() * (255u32 - ci) + s.g.to_u32() * ci + 255u32) >> 8u32
+        let nb: u32 = (d.b.to_u32() * (255u32 - ci) + s.b.to_u32() * ci + 255u32) >> 8u32
+        let na: u32 = (d.a.to_u32() * (255u32 - ci) + 255u32 * ci + 255u32) >> 8u32
+        Premul { r: nr.to_u8(), g: ng.to_u8(), b: nb.to_u8(), a: na.to_u8() }
+    } else {
+        let spr: u32 = div255(s.r.to_u32() * ci)
+        let spg: u32 = div255(s.g.to_u32() * ci)
+        let spb: u32 = div255(s.b.to_u32() * ci)
+        let spa: u32 = div255(s.a.to_u32() * ci)
+        let inv: u32 = 255u32 - spa
+        Premul {
+            r: (spr + div255(d.r.to_u32() * inv)).to_u8(),
+            g: (spg + div255(d.g.to_u32() * inv)).to_u8(),
+            b: (spb + div255(d.b.to_u32() * inv)).to_u8(),
+            a: (spa + div255(d.a.to_u32() * inv)).to_u8(),
+        }
+    }
+}
+
+@inline
+priv fn get_px(buf: [u8], idx: u64) -> Premul {
+    let at: u64 = idx * 4u64
+    Premul { r: buf[at], g: buf[at + 1u64], b: buf[at + 2u64], a: buf[at + 3u64] }
+}
+
+@inline
+priv fn put_px(mut buf: [u8], idx: u64, p: Premul) {
+    let at: u64 = idx * 4u64
+    buf[at] = p.r
+    buf[at + 1u64] = p.g
+    buf[at + 2u64] = p.b
+    buf[at + 3u64] = p.a
+}
+
+// Writes a square layer's dark runs into one row of pixels.
+priv fn apply_square_row(mut row: [u8], q: bqr.QrCode, y: u64, layer: Layer, margin: u64, factor: f32, width: u64) {
+    let col: Rgba = match layer.color {
+        .Some(c) => c,
+        .None => return,
+    }
+    let s: Premul = premul_of(col)
+    let n: u64 = q.size()
+    let wi: u64 = 0u64
+    while wi < bqr.ROW_WORDS {
+        let bits: u64 = row_dark_bits(q, n, y, wi)
+        while bits != 0u64 {
+            let x: u64 = wi * 64u64 + std.u64.trailing_zeros(bits)
+            bits &= bits - 1u64
+            let x0: u64 = clamp_edge(edge_round(x + margin, factor), width)
+            let x1: u64 = clamp_edge(edge_round(x + 1u64 + margin, factor), width)
+            if x1 > x0 {
+                if s.a == 255u8 {
+                    let px: u64 = x0
+                    while px < x1 {
+                        let at: u64 = px * 4u64
+                        row[at] = s.r
+                        row[at + 1u64] = s.g
+                        row[at + 2u64] = s.b
+                        row[at + 3u64] = 255u8
+                        px += 1u64
+                    }
+                } else {
+                    let px: u64 = x0
+                    while px < x1 {
+                        let d: Premul = get_px(row, px)
+                        put_px(mut row, px, blend_cov(d, s, 255u8))
+                        px += 1u64
+                    }
+                }
+            }
+        }
+        wi += 1u64
+    }
+}
+
+// Renders all-square layers into a premultiplied RGBA buffer, repeating each finished row
+// across the pixel rows of its module row.
+priv fn render_square(q: bqr.QrCode, layers: [Layer], margin: u64, factor: f32, width: u64, height: u64, bg: Premul) -> Vec<u8> {
+    let total: u64 = width * height * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    let row: Vec<u8> = Vec.filled(width * 4u64, 0u8)
+    // fill a background row once
+    let bg_row: Vec<u8> = Vec.with_capacity(width * 4u64)
+    let i: u64 = 0u64
+    while i < width {
+        bg_row.push_byte(bg.r)
+        bg_row.push_byte(bg.g)
+        bg_row.push_byte(bg.b)
+        bg_row.push_byte(bg.a)
+        i += 1u64
+    }
+    // top margin rows
+    let top_rows: u64 = clamp_edge(edge_round(margin, factor), height)
+    let py: u64 = 0u64
+    while py < top_rows {
+        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), bg_row.view_of())
+        py += 1u64
+    }
+    // module rows
+    let n: u64 = q.size()
+    let y: u64 = 0u64
+    while y < n {
+        let y0: u64 = clamp_edge(edge_round(y + margin, factor), height)
+        let y1: u64 = clamp_edge(edge_round(y + 1u64 + margin, factor), height)
+        if y1 > y0 {
+            let _ = std.slice.copy_bytes(mut row.view_of_mut(), bg_row.view_of())
+            let li: u64 = 0u64
+            while li < layers.len() {
+                apply_square_row(mut row.view_of_mut(), q, y, layers[li], margin, factor, width)
+                li += 1u64
+            }
+            let rp: u64 = y0
+            while rp < y1 {
+                let _ = std.slice.copy_bytes(mut pixels.slice_mut(rp * width * 4u64, (rp + 1u64) * width * 4u64), row.view_of())
+                rp += 1u64
+            }
+        }
+        y += 1u64
+    }
+    // bottom margin rows
+    py = clamp_edge(edge_round(margin + n, factor), height)
+    while py < height {
+        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), bg_row.view_of())
+        py += 1u64
+    }
+    pixels
+}
+
+// Converts premultiplied RGBA pixels to straight RGBA in place.
+priv fn demultiply_in_place(mut pixels: Vec<u8>) {
+    let n: u64 = pixels.len() / 4u64
+    let i: u64 = 0u64
+    while i < n {
+        let a: u8 = pixels[i * 4u64 + 3u64]
+        if a != 255u8 {
+            let p: Premul = Premul { r: pixels[i * 4u64], g: pixels[i * 4u64 + 1u64], b: pixels[i * 4u64 + 2u64], a }
+            let s: Rgba = demultiply(p)
+            pixels[i * 4u64] = s.r
+            pixels[i * 4u64 + 1u64] = s.g
+            pixels[i * 4u64 + 2u64] = s.b
+            pixels[i * 4u64 + 3u64] = s.a
+        }
+        i += 1u64
+    }
+}
+
+priv fn clear_cov(mut cov: Vec<u8>) {
+    std.slice.fill(mut cov.view_of_mut(), 0u8)
+}
+
+priv fn blend_coverage(mut pixels: Vec<u8>, cov: [u8], color: Rgba, width: u64, height: u64) {
+    let s: Premul = premul_of(color)
+    let n: u64 = width * height
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = cov[i]
+        if c != 0u8 {
+            let d: Premul = get_px(pixels.view_of(), i)
+            put_px(mut pixels.view_of_mut(), i, blend_cov(d, s, c))
+        }
+        i += 1u64
+    }
+}
+
+priv fn apply_square_layer_pixels(
+    q: bqr.QrCode, layer: Layer, margin: u64, factor: f32, width: u64, height: u64, mut pixels: Vec<u8>,
+) {
+    let n: u64 = q.size()
+    let y: u64 = 0u64
+    while y < n {
+        let y0: u64 = clamp_edge(edge_round(y + margin, factor), height)
+        let y1: u64 = clamp_edge(edge_round(y + 1u64 + margin, factor), height)
+        let py: u64 = y0
+        while py < y1 {
+            let row: [u8] = pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64)
+            apply_square_row(mut row, q, y, layer, margin, factor, width)
+            py += 1u64
+        }
+        y += 1u64
+    }
+}
+
+priv fn fill_bg_pixels(width: u64, height: u64, bg: Premul) -> Vec<u8> {
+    let total: u64 = width * height * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    let row: Vec<u8> = Vec.with_capacity(width * 4u64)
+    let i: u64 = 0u64
+    while i < width {
+        row.push_byte(bg.r)
+        row.push_byte(bg.g)
+        row.push_byte(bg.b)
+        row.push_byte(bg.a)
+        i += 1u64
+    }
+    let py: u64 = 0u64
+    while py < height {
+        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), row.view_of())
+        py += 1u64
+    }
+    pixels
+}
+
+priv fn render_premult(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer], bg: Premul, mut embed: EmbedState) -> Vec<u8> fails { Error } {
+    if uses_only_square(layers) && options.svg.image is .None {
+        return render_square(q, layers, options.svg.margin, d.factor, d.width, d.height, bg)
+    }
+    let margin: u64 = options.svg.margin
+    let factor: f32 = d.factor
+    let width: u64 = d.width
+    let height: u64 = d.height
+    let pixels: Vec<u8> = fill_bg_pixels(width, height, bg)
+    let cov: Vec<u8> = Vec.filled(width * height, 0u8)
+    let li: u64 = 0u64
+    while li < layers.len() {
+        let layer: Layer = layers[li]
+        let fill_col: Option<Rgba> = layer.color
+        let stroke_col: Option<Rgba> = layer.stroke
+        if layer.shape is .Square {
+            if fill_col is .Some(_) {
+                apply_square_layer_pixels(q, layer, margin, factor, width, height, mut pixels)
+            }
+        } else if layer.shape is .Circle {
+            if fill_col is .Some(c0) {
+                clear_cov(mut cov)
+                let edges: Vec<Edge> = Vec.new()
+                circle_edges_append(q, margin, factor, width, height, mut edges)
+                scan_edges(mut edges, width, height, mut cov)
+                blend_coverage(mut pixels, cov.view_of(), c0, width, height)
+            }
+        } else if layer.shape is .Vertical || layer.shape is .Horizontal || layer.shape is .Diamond {
+            if fill_col is .Some(c0) {
+                clear_cov(mut cov)
+                let edges: Vec<Edge> = Vec.new()
+                poly_edges_append(q, layer.shape, margin, factor, width, height, mut edges)
+                scan_edges(mut edges, width, height, mut cov)
+                blend_coverage(mut pixels, cov.view_of(), c0, width, height)
+            }
+        } else if layer.shape is .RoundedSquare {
+            let coverage: f32 = 0.3f32 * factor
+            if fill_col is .Some(cfill) {
+                clear_cov(mut cov)
+                let edges: Vec<Edge> = Vec.new()
+                round_fill_edges_append(q, margin, factor, width, height, mut edges)
+                scan_edges(mut edges, width, height, mut cov)
+                blend_coverage(mut pixels, cov.view_of(), cfill, width, height)
+            }
+            if stroke_col is .Some(cstroke) {
+                if coverage <= 1.0f32 {
+                    round_hairline_stroke(q, cstroke, margin, factor, width, height, mut pixels)
+                } else {
+                    clear_cov(mut cov)
+                    let edges2: Vec<Edge> = Vec.new()
+                    round_stroke_edges_append(q, margin, factor, width, height, mut edges2)
+                    scan_edges(mut edges2, width, height, mut cov)
+                    blend_coverage(mut pixels, cov.view_of(), cstroke, width, height)
+                }
+            }
+        } else {
+            fail Error.UnsupportedShape
+        }
+        li += 1u64
+    }
+    if options.svg.image is .Some(_) {
+        paint_image_background(options.svg, q, d, mut pixels, mut cov)
+        if !(q.size() == 0u64) {
+            paint_embedded_image(options, q, d, mut pixels, mut cov, mut embed)?
+        }
+    }
+    pixels
+}
+
+pub fn to_pixmap(q: bqr.QrCode, options: Options) -> Pixmap fails { Error } {
+    let rep: PixmapReport = to_pixmap_report(q, options)?
+    rep.pixmap
+}
+// True when the final image has exactly two solid colours and no alpha blending:
+// all layers are Square, and the last painted layer (if any) is opaque.
+priv fn palette_ready(layers: [Layer]) -> bool {
+    if !uses_only_square(layers) { return false }
+    match last_painted(layers) {
+        .Some(c) => c.a == 255u8,
+        .None => true,
+    }
+}
+
+priv fn build_palette_bits(q: bqr.QrCode, margin: u64, factor: f32, width: u64, height: u64, has_fg: bool) -> Vec<u8> {
+    let row_bytes: u64 = (width + 7u64) / 8u64
+    let bits: Vec<u8> = Vec.filled(row_bytes * height, 0u8)
+    if !has_fg { return bits }
+    let n: u64 = q.size()
+    let row: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let y: u64 = 0u64
+    while y < n {
+        let y0: u64 = clamp_edge(edge_round(y + margin, factor), height)
+        let y1: u64 = clamp_edge(edge_round(y + 1u64 + margin, factor), height)
+        if y1 > y0 {
+            std.slice.fill(mut row.view_of_mut(), 0u8)
+            let wi: u64 = 0u64
+            while wi < bqr.ROW_WORDS {
+                let bits: u64 = row_dark_bits(q, n, y, wi)
+                while bits != 0u64 {
+                    let x: u64 = wi * 64u64 + std.u64.trailing_zeros(bits)
+                    bits &= bits - 1u64
+                    let x0: u64 = clamp_edge(edge_round(x + margin, factor), width)
+                    let x1: u64 = clamp_edge(edge_round(x + 1u64 + margin, factor), width)
+                    let px: u64 = x0
+                    while px < x1 {
+                        let bi: u64 = px >> 3u64
+                        let bit: u8 = 1u8 << (7u64 - (px & 7u64)).to_u8()
+                        row[bi] = row[bi] | bit
+                        px += 1u64
+                    }
+                }
+                wi += 1u64
+            }
+            let rp: u64 = y0
+            while rp < y1 {
+                let at: u64 = rp * row_bytes
+                let _ = std.slice.copy_bytes(mut bits.slice_mut(at, at + row_bytes), row.view_of())
+                rp += 1u64
+            }
+        }
+        y += 1u64
+    }
+    bits
+}
+
+pub fn to_png(q: bqr.QrCode, options: Options) -> std.bytes.Bytes fails { Error } {
+    let rep: PngReport = to_png_report(q, options)?
+    rep.png
+}

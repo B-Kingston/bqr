@@ -1,0 +1,140 @@
+namespace bqr
+
+test "module raw bytes match fast_qr for every type and value" {
+    assert Module.data(false).raw == 0
+    assert Module.data(true).raw == 1
+    assert Module.finder_pattern(false).raw == 2
+    assert Module.finder_pattern(true).raw == 3
+    assert Module.alignment(false).raw == 4
+    assert Module.alignment(true).raw == 5
+    assert Module.timing(false).raw == 6
+    assert Module.timing(true).raw == 7
+    assert Module.format(false).raw == 8
+    assert Module.format(true).raw == 9
+    assert Module.version(false).raw == 10
+    assert Module.version(true).raw == 11
+    assert Module.dark(false).raw == 12
+    assert Module.dark(true).raw == 13
+    assert Module.empty(false).raw == 14
+    assert Module.empty(true).raw == 15
+    assert Module.from_bool(false).raw == 14
+    assert Module.from_bool(true).raw == 15
+    assert Module.from_bool(false).module_type() == .Empty
+    assert Module.from_bool(true).module_type() == .Empty
+}
+
+test "module type survives both values and module equality compares raw" {
+    let types: [ModuleType; 8] = [
+        ModuleType.Data,
+        ModuleType.FinderPattern,
+        ModuleType.Alignment,
+        ModuleType.Timing,
+        ModuleType.Format,
+        ModuleType.Version,
+        ModuleType.DarkModule,
+        ModuleType.Empty,
+    ]
+    for ty in types {
+        let light = Module.new(false, ty)
+        let dark = Module.new(true, ty)
+        assert light.module_type() == ty
+        assert dark.module_type() == ty
+        assert !light.value() && dark.value()
+        assert light != dark
+        assert light == Module.new(false, ty)
+    }
+}
+
+test "module type conversions match fast_qr To/From u8" {
+    let types: [ModuleType; 8] = [
+        ModuleType.Data,
+        ModuleType.FinderPattern,
+        ModuleType.Alignment,
+        ModuleType.Timing,
+        ModuleType.Format,
+        ModuleType.Version,
+        ModuleType.DarkModule,
+        ModuleType.Empty,
+    ]
+    let i: u64 = 0
+    for ty in types {
+        let byte = ty.to_u8()
+        assert byte == i * 2
+        assert ModuleType.from_u8(i.to_u8()) == .Some(ty)
+        i += 1
+    }
+    assert ModuleType.from_u8(0) == .Some(.Data)
+    assert ModuleType.from_u8(1) == .Some(.FinderPattern)
+    assert ModuleType.from_u8(2) == .Some(.Alignment)
+    assert ModuleType.from_u8(3) == .Some(.Timing)
+    assert ModuleType.from_u8(4) == .Some(.Format)
+    assert ModuleType.from_u8(5) == .Some(.Version)
+    assert ModuleType.from_u8(6) == .Some(.DarkModule)
+    assert ModuleType.from_u8(7) == .Some(.Empty)
+    let n: u64 = 8
+    while n <= 255 {
+        assert ModuleType.from_u8(n.to_u8()) is .None
+        n += 1
+    }
+    assert ModuleType.from_u8(13) is .None
+    assert ModuleType.from_u8(255) is .None
+}
+
+test "module module_type for raw 0..15 matches fast_qr" {
+    let types: [ModuleType; 8] = [
+        ModuleType.Data,
+        ModuleType.FinderPattern,
+        ModuleType.Alignment,
+        ModuleType.Timing,
+        ModuleType.Format,
+        ModuleType.Version,
+        ModuleType.DarkModule,
+        ModuleType.Empty,
+    ]
+    let raw: u64 = 0
+    for ty in types {
+        let light = Module { raw: raw.to_u8() }
+        let dark = Module { raw: (raw + 1).to_u8() }
+        assert light.module_type() == ty && !light.value()
+        assert dark.module_type() == ty && dark.value()
+        raw += 2
+    }
+}
+
+test "module set and toggle only change the colour bit for every type" {
+    let types: [ModuleType; 8] = [
+        ModuleType.Data,
+        ModuleType.FinderPattern,
+        ModuleType.Alignment,
+        ModuleType.Timing,
+        ModuleType.Format,
+        ModuleType.Version,
+        ModuleType.DarkModule,
+        ModuleType.Empty,
+    ]
+    let raw: u64 = 0
+    for ty in types {
+        let m = Module { raw: (raw + 1).to_u8() }
+        assert m.module_type() == ty && m.value()
+        m.set(false)
+        assert m.raw == raw.to_u8()
+        assert !m.value() && m.module_type() == ty
+        m.set(true)
+        assert m.raw == (raw + 1).to_u8()
+        assert m.value() && m.module_type() == ty
+        m.toggle()
+        assert m.raw == raw.to_u8() && !m.value() && m.module_type() == ty
+        m.toggle()
+        assert m.raw == (raw + 1).to_u8() && m.value() && m.module_type() == ty
+        m.set(false)
+        assert m.raw == raw.to_u8() && !m.value() && m.module_type() == ty
+        raw += 2
+    }
+    assert Module.DARK && !Module.LIGHT
+}
+
+test "module equality and constants" {
+    assert Module.dark(true) == Module { raw: 13 }
+    assert Module.empty(false) == Module { raw: 14 }
+    assert Module.timing(true) != Module.timing(false)
+}

@@ -1,0 +1,221 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/compact.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// fast_qr's CompactQR bit buffer no longer exists in our API (the encoder uses
+// BitWriter and its own byte path); these tests drive the same push_bits bit
+// order through BitWriter. push_u8/push_u8_slice are push_bits(8 bits) here.
+// compact_display_prints_all_bits does not apply: neither CompactQR nor Display exists.
+
+priv fn pq_bw_len(w: BitWriter) -> u64 { w.pos * 8u64 + w.nb }
+
+priv fn pq_bw_snapshot(w: BitWriter, mut buf: [u8; 64]) {
+    let cw = w
+    flush_bit_bytes(mut cw, mut buf)
+    if cw.nb > 0u64 {
+        buf[cw.pos] = (cw.acc << (8u64 - cw.nb)).to_u8()
+    }
+}
+
+priv fn pq_bw_push_bytes(mut w: BitWriter, mut buf: [u8; 64], data: [u8]) {
+    for i in 0..data.len() {
+        push_bits(mut w, mut buf, data[i].to_u64(), 8u64)
+    }
+}
+
+test "push8_lined" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0, 8u64)
+    push_bits(mut w, mut res, 1, 8u64)
+    push_bits(mut w, mut res, 2, 8u64)
+    expected[1] = 1
+    expected[2] = 2
+    assert pq_bw_len(w) == 8u64 * 3u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_bits_half" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1111, 4u64)
+    assert pq_bw_len(w) == 4u64
+    push_bits(mut w, mut res, 0, 8u64)
+    assert pq_bw_len(w) == 12u64
+    push_bits(mut w, mut res, 0b1111, 4u64)
+    assert pq_bw_len(w) == 16u64
+    expected[0] = 0b1111_0000
+    expected[1] = 0b0000_1111
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_bits_random" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1111, 2u64)
+    expected[0] = 0b1100_0000
+    assert pq_bw_len(w) == 2u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0, 1u64)
+    expected[0] = 0b1100_0000
+    assert pq_bw_len(w) == 3u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 5, 3u64)
+    expected[0] = 0b1101_0100
+    assert pq_bw_len(w) == 6u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1101, 2u64)
+    expected[0] = 0b1101_0101
+    assert pq_bw_len(w) == 8u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_bits_push8" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1111, 3u64)
+    expected[0] = 0b1110_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1001_1110, 8u64)
+    expected[0] = 0b1111_0011
+    expected[1] = 0b1100_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_bits_push8_2" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1111, 3u64)
+    expected[0] = 0b1110_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1001_1110, 8u64)
+    expected[0] = 0b1111_0011
+    expected[1] = 0b1100_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1001_1110, 8u64)
+    expected[0] = 0b1111_0011
+    expected[1] = 0b1101_0011
+    expected[2] = 0b1100_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push8_push_bits" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1001_1110, 8u64)
+    expected[0] = 0b1001_1110
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1_1011_1001_1110, 13u64)
+    expected[0] = 0b1001_1110
+    expected[1] = 0b1101_1100
+    expected[2] = 0b1111_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_slice" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    let data: [u8; 3] = [0b1001_1110, 0b1001_1110, 0b1001_1110]
+    pq_bw_push_bytes(mut w, mut res, data)
+    expected[0] = 0b1001_1110
+    expected[1] = 0b1001_1110
+    expected[2] = 0b1001_1110
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_slice_off" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b1111, 3u64)
+    expected[0] = 0b1110_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+    let data: [u8; 3] = [0b0000_0000, 0b1111_1111, 0b0000_0000]
+    pq_bw_push_bytes(mut w, mut res, data)
+    expected[0] = 0b1110_0000
+    expected[1] = 0b0001_1111
+    expected[2] = 0b1110_0000
+    expected[3] = 0b0000_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..4u64 { assert res[i] == expected[i] }
+}
+
+test "push_bitfs_off" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 0b0_0000_0000_0000_0000, 17u64)
+    expected[0] = expected[0] | 0b0000_0000
+    expected[1] = expected[1] | 0b0000_0000
+    expected[2] = expected[2] | 0b0000_0000
+    assert pq_bw_len(w) == 17u64
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1_1111_1111_1111_1111, 17u64)
+    expected[2] = expected[2] | 0b0111_1111
+    expected[3] = expected[3] | 0b1111_1111
+    expected[4] = expected[4] | 0b1100_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b0_0000_0000_0000_0000, 17u64)
+    expected[4] = expected[4] | 0b1100_0000
+    expected[5] = expected[5] | 0b0000_0000
+    expected[6] = expected[6] | 0b0000_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1, 2u64)
+    expected[5] = expected[5] | 0b0000_0000
+    expected[6] = expected[6] | 0b0000_1000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1111_1111, 8u64)
+    expected[6] = expected[6] | 0b0000_1111
+    expected[7] = expected[7] | 0b1111_1000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+}
+
+test "push_random" {
+    let expected: [u8; 64] = [0; 64]
+    let res: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut res, 1, 1u64)
+    expected[0] = 0b1000_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 0b1010_1010, 8u64)
+    expected[0] = 0b1101_0101
+    expected[1] = 0b0000_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 1, 1u64)
+    expected[1] = 0b0100_0000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+    push_bits(mut w, mut res, 1, 3u64)
+    expected[1] = 0b0100_1000
+    pq_bw_snapshot(w, mut res)
+    for i in 0..8u64 { assert res[i] == expected[i] }
+}

@@ -1,0 +1,4 @@
+# Settings for the CI bandage run. Everything else is the default.
+# bqr, bqr.image and bqr.io are public libraries; their public API is used from
+# outside this workspace (published packages), so their exports are not dead.
+public_packages = ["bqr", "bqr.image", "bqr.io"]

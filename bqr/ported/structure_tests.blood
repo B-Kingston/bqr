@@ -1,0 +1,262 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/structure.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same inputs and expected codewords/bit strings; structure() maps to interleave_blocks().
+
+priv fn pq_structure_run(version: Version, ecl: Ecl, data: [u8], mut out: [u8; 3706]) -> u64 {
+    let vi: u64 = version_index(version)
+    let ei: u64 = ecl_index(ecl)
+    interleave_blocks(data, vi, ei, mut out)
+    total_codewords(vi)
+}
+
+priv fn pq_structure_arr_eq(got: [u8], at: u64, want: [u8]) {
+    for i in 0..want.len() { assert got[at + i] == want[i] }
+}
+
+priv fn pq_bits_string(bytes: [u8], bits: u64) -> str {
+    let s = ""
+    for i in 0..bits {
+        let b: u8 = bytes[i >> 3u64]
+        let bit: u8 = (b >> (7u8 - (i & 7u64).to_u8())) & 1u8
+        s.push_byte(if bit != 0u8 { '1' } else { '0' })
+    }
+    s
+}
+
+priv fn pq_raw_data_modules(v: u64) -> u64 {
+    let result: u64 = (16u64 * v + 128u64) * v + 64u64
+    if v >= 2u64 {
+        let num_align: u64 = v / 7u64 + 2u64
+        result -= (25u64 * num_align - 10u64) * num_align - 55u64
+        if v >= 7u64 { result -= 36u64 }
+    }
+    result
+}
+
+// src/tests/structure.rs: structure_codewords_data
+test "structure_codewords_data" {
+    let version: Version = .V05
+    let quality: Ecl = .Q
+    let data: [u8; 62] = [67u8, 85u8, 70u8, 134u8, 87u8, 38u8, 85u8, 194u8, 119u8, 50u8, 6u8, 18u8, 6u8, 103u8, 38u8, 246u8, 246u8, 66u8, 7u8, 118u8, 134u8, 242u8, 7u8, 38u8, 86u8, 22u8, 198u8, 199u8, 146u8, 6u8, 182u8, 230u8, 247u8, 119u8, 50u8, 7u8, 118u8, 134u8, 87u8, 38u8, 82u8, 6u8, 134u8, 151u8, 50u8, 7u8, 70u8, 247u8, 118u8, 86u8, 194u8, 6u8, 151u8, 50u8, 16u8, 236u8, 17u8, 236u8, 17u8, 236u8, 17u8, 236u8]
+    let want: [u8; 62] = [67u8, 246u8, 182u8, 70u8, 85u8, 246u8, 230u8, 247u8, 70u8, 66u8, 247u8, 118u8, 134u8, 7u8, 119u8, 86u8, 87u8, 118u8, 50u8, 194u8, 38u8, 134u8, 7u8, 6u8, 85u8, 242u8, 118u8, 151u8, 194u8, 7u8, 134u8, 50u8, 119u8, 38u8, 87u8, 16u8, 50u8, 86u8, 38u8, 236u8, 6u8, 22u8, 82u8, 17u8, 18u8, 198u8, 6u8, 236u8, 6u8, 199u8, 134u8, 17u8, 103u8, 146u8, 151u8, 236u8, 38u8, 6u8, 50u8, 17u8, 7u8, 236u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    let start: u64 = if "message" == "message" { 0u64 } else { 62u64 }
+    assert total >= start + want.len()
+    pq_structure_arr_eq(out, start, want)
+}
+
+// src/tests/structure.rs: structure_codewords_error
+test "structure_codewords_error" {
+    let version: Version = .V05
+    let quality: Ecl = .Q
+    let data: [u8; 62] = [67u8, 85u8, 70u8, 134u8, 87u8, 38u8, 85u8, 194u8, 119u8, 50u8, 6u8, 18u8, 6u8, 103u8, 38u8, 246u8, 246u8, 66u8, 7u8, 118u8, 134u8, 242u8, 7u8, 38u8, 86u8, 22u8, 198u8, 199u8, 146u8, 6u8, 182u8, 230u8, 247u8, 119u8, 50u8, 7u8, 118u8, 134u8, 87u8, 38u8, 82u8, 6u8, 134u8, 151u8, 50u8, 7u8, 70u8, 247u8, 118u8, 86u8, 194u8, 6u8, 151u8, 50u8, 16u8, 236u8, 17u8, 236u8, 17u8, 236u8, 17u8, 236u8]
+    let want: [u8; 72] = [213u8, 87u8, 148u8, 235u8, 199u8, 204u8, 116u8, 159u8, 11u8, 96u8, 177u8, 5u8, 45u8, 60u8, 212u8, 173u8, 115u8, 202u8, 76u8, 24u8, 247u8, 182u8, 133u8, 147u8, 241u8, 124u8, 75u8, 59u8, 223u8, 157u8, 242u8, 33u8, 229u8, 200u8, 238u8, 106u8, 248u8, 134u8, 76u8, 40u8, 154u8, 27u8, 195u8, 255u8, 117u8, 129u8, 230u8, 172u8, 154u8, 209u8, 189u8, 82u8, 111u8, 17u8, 10u8, 2u8, 86u8, 163u8, 108u8, 131u8, 161u8, 163u8, 240u8, 32u8, 111u8, 120u8, 192u8, 178u8, 39u8, 133u8, 141u8, 236u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    let start: u64 = if "errors" == "message" { 0u64 } else { 62u64 }
+    assert total >= start + want.len()
+    pq_structure_arr_eq(out, start, want)
+}
+
+// src/tests/structure.rs: structure_codewords_binary_repr
+test "structure_codewords_binary_repr" {
+    let version: Version = .V05
+    let quality: Ecl = .Q
+    let data: [u8; 62] = [67u8, 85u8, 70u8, 134u8, 87u8, 38u8, 85u8, 194u8, 119u8, 50u8, 6u8, 18u8, 6u8, 103u8, 38u8, 246u8, 246u8, 66u8, 7u8, 118u8, 134u8, 242u8, 7u8, 38u8, 86u8, 22u8, 198u8, 199u8, 146u8, 6u8, 182u8, 230u8, 247u8, 119u8, 50u8, 7u8, 118u8, 134u8, 87u8, 38u8, 82u8, 6u8, 134u8, 151u8, 50u8, 7u8, 70u8, 247u8, 118u8, 86u8, 194u8, 6u8, 151u8, 50u8, 16u8, 236u8, 17u8, 236u8, 17u8, 236u8, 17u8, 236u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    let vi = version_index(version)
+    let missing = pq_raw_data_modules(vi + 1u64) % 8u64
+    let bits = total * 8u64 + missing
+    assert pq_bits_string(out, bits) == "01000011111101101011011001000110010101011111011011100110111101110100011001000010111101110111011010000110000001110111011101010110010101110111011000110010110000100010011010000110000001110000011001010101111100100111011010010111110000100000011110000110001100100111011100100110010101110001000000110010010101100010011011101100000001100001011001010010000100010001001011000110000001101110110000000110110001111000011000010001011001111001001010010111111011000010011000000110001100100001000100000111111011001101010101010111100101001110101111000111110011000111010010011111000010110110000010110001000001010010110100111100110101001010110101110011110010100100110000011000111101111011011010000101100100111111000101111100010010110011101111011111100111011111001000100001111001011100100011101110011010101111100010000110010011000010100010011010000110111100001111111111011101011000000111100110101011001001101011010001101111010101001001101111000100010000101000000010010101101010001101101100100000111010000110100011111100000010000001101111011110001100000010110010001001111000010110001101111011000000000"
+}
+
+// src/tests/structure.rs: structure_codewords_seed_27
+test "structure_codewords_seed_27" {
+    let version: Version = .V10
+    let quality: Ecl = .Q
+    let data: [u8; 154] = [245u8, 73u8, 50u8, 18u8, 16u8, 65u8, 211u8, 138u8, 85u8, 64u8, 95u8, 213u8, 208u8, 103u8, 46u8, 63u8, 232u8, 61u8, 125u8, 210u8, 18u8, 186u8, 234u8, 163u8, 146u8, 167u8, 20u8, 156u8, 214u8, 108u8, 198u8, 106u8, 189u8, 13u8, 168u8, 112u8, 254u8, 89u8, 3u8, 216u8, 249u8, 208u8, 164u8, 122u8, 64u8, 35u8, 156u8, 240u8, 86u8, 156u8, 166u8, 58u8, 180u8, 208u8, 134u8, 36u8, 25u8, 249u8, 100u8, 192u8, 77u8, 233u8, 191u8, 203u8, 238u8, 9u8, 198u8, 174u8, 135u8, 21u8, 43u8, 117u8, 181u8, 38u8, 67u8, 138u8, 13u8, 44u8, 249u8, 247u8, 166u8, 3u8, 115u8, 199u8, 38u8, 88u8, 227u8, 146u8, 147u8, 106u8, 16u8, 78u8, 112u8, 223u8, 208u8, 119u8, 90u8, 3u8, 92u8, 40u8, 200u8, 67u8, 45u8, 123u8, 91u8, 224u8, 132u8, 15u8, 132u8, 63u8, 43u8, 53u8, 195u8, 188u8, 125u8, 142u8, 23u8, 85u8, 86u8, 195u8, 14u8, 100u8, 87u8, 162u8, 29u8, 77u8, 65u8, 203u8, 142u8, 178u8, 176u8, 21u8, 76u8, 116u8, 118u8, 72u8, 131u8, 30u8, 149u8, 5u8, 232u8, 72u8, 55u8, 226u8, 197u8, 122u8, 141u8, 138u8, 229u8, 247u8, 175u8, 30u8, 0u8, 151u8]
+    let message: [u8; 154] = [245u8, 210u8, 3u8, 249u8, 13u8, 119u8, 125u8, 118u8, 73u8, 18u8, 216u8, 100u8, 44u8, 90u8, 142u8, 72u8, 50u8, 186u8, 249u8, 192u8, 249u8, 3u8, 23u8, 131u8, 18u8, 234u8, 208u8, 77u8, 247u8, 92u8, 85u8, 30u8, 16u8, 163u8, 164u8, 233u8, 166u8, 40u8, 86u8, 149u8, 65u8, 146u8, 122u8, 191u8, 3u8, 200u8, 195u8, 5u8, 211u8, 167u8, 64u8, 203u8, 115u8, 67u8, 14u8, 232u8, 138u8, 20u8, 35u8, 238u8, 199u8, 45u8, 100u8, 72u8, 85u8, 156u8, 156u8, 9u8, 38u8, 123u8, 87u8, 55u8, 64u8, 214u8, 240u8, 198u8, 88u8, 91u8, 162u8, 226u8, 95u8, 108u8, 86u8, 174u8, 227u8, 224u8, 29u8, 197u8, 213u8, 198u8, 156u8, 135u8, 146u8, 132u8, 77u8, 122u8, 208u8, 106u8, 166u8, 21u8, 147u8, 15u8, 65u8, 141u8, 103u8, 189u8, 58u8, 43u8, 106u8, 132u8, 203u8, 138u8, 46u8, 13u8, 180u8, 117u8, 16u8, 63u8, 142u8, 229u8, 63u8, 168u8, 208u8, 181u8, 78u8, 43u8, 178u8, 247u8, 232u8, 112u8, 134u8, 38u8, 112u8, 53u8, 176u8, 175u8, 61u8, 254u8, 36u8, 67u8, 223u8, 195u8, 21u8, 30u8, 125u8, 89u8, 25u8, 138u8, 208u8, 188u8, 76u8, 0u8, 116u8, 151u8]
+    let errors: [u8; 192] = [166u8, 190u8, 42u8, 17u8, 106u8, 180u8, 81u8, 84u8, 163u8, 36u8, 57u8, 172u8, 215u8, 224u8, 161u8, 223u8, 219u8, 74u8, 147u8, 240u8, 91u8, 28u8, 14u8, 127u8, 146u8, 36u8, 211u8, 64u8, 246u8, 42u8, 17u8, 150u8, 72u8, 236u8, 225u8, 250u8, 46u8, 245u8, 30u8, 57u8, 145u8, 91u8, 172u8, 166u8, 4u8, 18u8, 21u8, 1u8, 115u8, 26u8, 163u8, 248u8, 200u8, 75u8, 149u8, 43u8, 36u8, 172u8, 251u8, 114u8, 247u8, 245u8, 85u8, 119u8, 65u8, 95u8, 108u8, 229u8, 163u8, 41u8, 159u8, 62u8, 4u8, 100u8, 234u8, 207u8, 61u8, 185u8, 126u8, 225u8, 137u8, 55u8, 142u8, 43u8, 163u8, 130u8, 26u8, 19u8, 133u8, 184u8, 50u8, 239u8, 216u8, 5u8, 188u8, 67u8, 161u8, 185u8, 184u8, 209u8, 42u8, 200u8, 9u8, 232u8, 235u8, 12u8, 210u8, 133u8, 42u8, 66u8, 50u8, 92u8, 122u8, 66u8, 109u8, 39u8, 172u8, 232u8, 203u8, 67u8, 130u8, 80u8, 218u8, 224u8, 51u8, 73u8, 23u8, 5u8, 38u8, 190u8, 0u8, 244u8, 219u8, 48u8, 78u8, 31u8, 155u8, 110u8, 20u8, 29u8, 159u8, 22u8, 254u8, 144u8, 91u8, 126u8, 156u8, 224u8, 53u8, 189u8, 98u8, 116u8, 150u8, 212u8, 94u8, 101u8, 160u8, 71u8, 84u8, 232u8, 238u8, 96u8, 0u8, 133u8, 236u8, 216u8, 45u8, 188u8, 98u8, 193u8, 90u8, 37u8, 177u8, 216u8, 181u8, 77u8, 163u8, 23u8, 61u8, 77u8, 170u8, 12u8, 90u8, 29u8, 99u8, 125u8, 186u8, 179u8, 176u8, 186u8, 0u8, 78u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    assert total >= 346u64
+    pq_structure_arr_eq(out, 0u64, message)
+    pq_structure_arr_eq(out, 154u64, errors)
+}
+
+// src/tests/structure.rs: structure_codewords_seed_31
+test "structure_codewords_seed_31" {
+    let version: Version = .V07
+    let quality: Ecl = .H
+    let data: [u8; 66] = [28u8, 195u8, 100u8, 36u8, 175u8, 11u8, 35u8, 243u8, 28u8, 137u8, 59u8, 182u8, 193u8, 35u8, 37u8, 251u8, 189u8, 8u8, 169u8, 15u8, 34u8, 59u8, 137u8, 187u8, 114u8, 134u8, 105u8, 52u8, 151u8, 23u8, 30u8, 5u8, 197u8, 240u8, 227u8, 103u8, 87u8, 50u8, 52u8, 84u8, 100u8, 93u8, 152u8, 244u8, 63u8, 53u8, 185u8, 55u8, 106u8, 149u8, 169u8, 140u8, 15u8, 244u8, 13u8, 214u8, 46u8, 91u8, 34u8, 52u8, 37u8, 214u8, 203u8, 253u8, 96u8, 7u8]
+    let message: [u8; 66] = [28u8, 35u8, 105u8, 84u8, 15u8, 195u8, 37u8, 52u8, 100u8, 244u8, 100u8, 251u8, 151u8, 93u8, 13u8, 36u8, 189u8, 23u8, 152u8, 214u8, 175u8, 8u8, 30u8, 244u8, 46u8, 11u8, 169u8, 5u8, 63u8, 91u8, 35u8, 15u8, 197u8, 53u8, 34u8, 243u8, 34u8, 240u8, 185u8, 52u8, 28u8, 59u8, 227u8, 55u8, 37u8, 137u8, 137u8, 103u8, 106u8, 214u8, 59u8, 187u8, 87u8, 149u8, 203u8, 182u8, 114u8, 50u8, 169u8, 253u8, 193u8, 134u8, 52u8, 140u8, 96u8, 7u8]
+    let errors: [u8; 130] = [68u8, 246u8, 227u8, 150u8, 102u8, 150u8, 74u8, 149u8, 57u8, 126u8, 68u8, 169u8, 27u8, 171u8, 43u8, 205u8, 24u8, 71u8, 98u8, 193u8, 197u8, 210u8, 26u8, 1u8, 226u8, 78u8, 247u8, 175u8, 253u8, 205u8, 104u8, 165u8, 128u8, 9u8, 230u8, 100u8, 59u8, 66u8, 53u8, 21u8, 177u8, 102u8, 125u8, 48u8, 138u8, 0u8, 186u8, 249u8, 53u8, 115u8, 185u8, 144u8, 124u8, 103u8, 110u8, 7u8, 234u8, 168u8, 164u8, 76u8, 178u8, 202u8, 73u8, 222u8, 151u8, 106u8, 247u8, 42u8, 174u8, 81u8, 110u8, 84u8, 254u8, 204u8, 3u8, 170u8, 191u8, 173u8, 38u8, 202u8, 101u8, 166u8, 130u8, 46u8, 90u8, 222u8, 28u8, 25u8, 48u8, 33u8, 45u8, 140u8, 166u8, 16u8, 17u8, 74u8, 190u8, 194u8, 221u8, 95u8, 31u8, 219u8, 84u8, 191u8, 132u8, 75u8, 81u8, 128u8, 212u8, 153u8, 3u8, 72u8, 200u8, 114u8, 178u8, 126u8, 34u8, 40u8, 38u8, 11u8, 216u8, 159u8, 177u8, 42u8, 114u8, 208u8, 0u8, 97u8, 99u8, 248u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    assert total >= 196u64
+    pq_structure_arr_eq(out, 0u64, message)
+    pq_structure_arr_eq(out, 66u64, errors)
+}
+
+// src/tests/structure.rs: structure_codewords_seed_51
+test "structure_codewords_seed_51" {
+    let version: Version = .V16
+    let quality: Ecl = .M
+    let data: [u8; 453] = [62u8, 210u8, 254u8, 59u8, 213u8, 141u8, 65u8, 237u8, 222u8, 101u8, 140u8, 247u8, 118u8, 187u8, 178u8, 140u8, 134u8, 161u8, 87u8, 150u8, 169u8, 92u8, 99u8, 71u8, 103u8, 178u8, 251u8, 1u8, 218u8, 29u8, 7u8, 137u8, 66u8, 8u8, 122u8, 173u8, 208u8, 241u8, 45u8, 88u8, 157u8, 76u8, 94u8, 114u8, 201u8, 203u8, 237u8, 219u8, 195u8, 166u8, 49u8, 195u8, 194u8, 7u8, 112u8, 244u8, 214u8, 43u8, 120u8, 3u8, 232u8, 15u8, 252u8, 27u8, 210u8, 201u8, 211u8, 188u8, 209u8, 202u8, 151u8, 27u8, 44u8, 140u8, 252u8, 242u8, 118u8, 238u8, 4u8, 174u8, 111u8, 238u8, 106u8, 233u8, 51u8, 250u8, 245u8, 94u8, 28u8, 124u8, 231u8, 248u8, 140u8, 199u8, 45u8, 150u8, 91u8, 253u8, 115u8, 126u8, 30u8, 132u8, 195u8, 112u8, 166u8, 2u8, 251u8, 111u8, 212u8, 138u8, 201u8, 10u8, 121u8, 238u8, 131u8, 164u8, 217u8, 138u8, 25u8, 134u8, 207u8, 208u8, 78u8, 236u8, 136u8, 212u8, 117u8, 214u8, 175u8, 7u8, 83u8, 107u8, 135u8, 22u8, 225u8, 149u8, 220u8, 148u8, 104u8, 143u8, 229u8, 219u8, 71u8, 57u8, 231u8, 186u8, 120u8, 150u8, 123u8, 54u8, 207u8, 250u8, 138u8, 13u8, 82u8, 119u8, 78u8, 137u8, 170u8, 152u8, 113u8, 251u8, 51u8, 141u8, 90u8, 226u8, 182u8, 75u8, 64u8, 123u8, 199u8, 37u8, 140u8, 163u8, 226u8, 108u8, 226u8, 200u8, 45u8, 28u8, 76u8, 118u8, 224u8, 245u8, 188u8, 2u8, 171u8, 169u8, 40u8, 173u8, 107u8, 185u8, 19u8, 142u8, 129u8, 128u8, 192u8, 245u8, 242u8, 72u8, 148u8, 180u8, 151u8, 171u8, 112u8, 186u8, 114u8, 122u8, 97u8, 4u8, 163u8, 198u8, 176u8, 71u8, 35u8, 200u8, 175u8, 252u8, 249u8, 198u8, 102u8, 103u8, 231u8, 219u8, 163u8, 98u8, 81u8, 81u8, 102u8, 146u8, 252u8, 167u8, 249u8, 175u8, 84u8, 141u8, 117u8, 104u8, 130u8, 190u8, 151u8, 83u8, 122u8, 155u8, 31u8, 1u8, 240u8, 33u8, 100u8, 222u8, 242u8, 55u8, 206u8, 105u8, 66u8, 13u8, 100u8, 195u8, 143u8, 84u8, 210u8, 12u8, 135u8, 70u8, 8u8, 238u8, 82u8, 193u8, 237u8, 0u8, 74u8, 244u8, 115u8, 18u8, 153u8, 123u8, 186u8, 136u8, 225u8, 200u8, 141u8, 36u8, 89u8, 211u8, 232u8, 70u8, 20u8, 188u8, 124u8, 237u8, 128u8, 151u8, 214u8, 0u8, 61u8, 170u8, 197u8, 111u8, 47u8, 186u8, 205u8, 200u8, 230u8, 27u8, 225u8, 145u8, 240u8, 164u8, 185u8, 237u8, 2u8, 157u8, 135u8, 157u8, 186u8, 196u8, 212u8, 40u8, 253u8, 220u8, 197u8, 148u8, 122u8, 162u8, 34u8, 39u8, 210u8, 133u8, 137u8, 104u8, 106u8, 52u8, 125u8, 240u8, 13u8, 216u8, 117u8, 117u8, 103u8, 19u8, 141u8, 251u8, 11u8, 30u8, 75u8, 129u8, 19u8, 144u8, 49u8, 218u8, 37u8, 167u8, 16u8, 154u8, 216u8, 131u8, 51u8, 250u8, 194u8, 209u8, 112u8, 91u8, 57u8, 203u8, 206u8, 242u8, 214u8, 124u8, 59u8, 21u8, 171u8, 17u8, 123u8, 247u8, 139u8, 53u8, 43u8, 205u8, 98u8, 49u8, 140u8, 57u8, 28u8, 41u8, 229u8, 208u8, 143u8, 23u8, 217u8, 120u8, 187u8, 207u8, 120u8, 134u8, 4u8, 2u8, 48u8, 4u8, 84u8, 212u8, 238u8, 76u8, 76u8, 21u8, 41u8, 134u8, 221u8, 200u8, 186u8, 77u8, 24u8, 34u8, 2u8, 47u8, 15u8, 121u8, 186u8, 199u8, 83u8, 21u8, 24u8, 194u8, 219u8, 174u8, 204u8, 142u8, 189u8, 98u8, 73u8, 8u8, 162u8, 129u8, 211u8, 105u8, 83u8, 173u8, 150u8, 15u8, 113u8, 42u8, 11u8, 4u8, 77u8, 124u8, 83u8, 15u8, 181u8, 136u8, 10u8, 111u8, 163u8, 84u8, 227u8]
+    let message: [u8; 453] = [62u8, 203u8, 231u8, 149u8, 76u8, 98u8, 74u8, 196u8, 91u8, 200u8, 210u8, 237u8, 248u8, 220u8, 118u8, 81u8, 244u8, 212u8, 57u8, 186u8, 254u8, 219u8, 140u8, 148u8, 224u8, 81u8, 115u8, 40u8, 203u8, 77u8, 59u8, 195u8, 199u8, 104u8, 245u8, 102u8, 18u8, 253u8, 206u8, 24u8, 213u8, 166u8, 45u8, 143u8, 188u8, 146u8, 153u8, 220u8, 242u8, 34u8, 141u8, 49u8, 150u8, 229u8, 2u8, 252u8, 123u8, 197u8, 214u8, 2u8, 65u8, 195u8, 91u8, 219u8, 171u8, 167u8, 186u8, 148u8, 124u8, 47u8, 237u8, 194u8, 253u8, 71u8, 169u8, 249u8, 136u8, 122u8, 59u8, 15u8, 222u8, 7u8, 115u8, 57u8, 40u8, 175u8, 225u8, 162u8, 21u8, 121u8, 101u8, 112u8, 126u8, 231u8, 173u8, 84u8, 200u8, 34u8, 171u8, 186u8, 140u8, 244u8, 30u8, 186u8, 107u8, 141u8, 141u8, 39u8, 17u8, 199u8, 247u8, 214u8, 132u8, 120u8, 185u8, 117u8, 36u8, 210u8, 123u8, 83u8, 118u8, 43u8, 195u8, 150u8, 19u8, 104u8, 89u8, 133u8, 247u8, 21u8, 187u8, 120u8, 112u8, 123u8, 142u8, 130u8, 211u8, 137u8, 139u8, 24u8, 178u8, 3u8, 166u8, 54u8, 129u8, 190u8, 232u8, 104u8, 53u8, 194u8, 140u8, 232u8, 2u8, 207u8, 128u8, 151u8, 70u8, 106u8, 43u8, 219u8, 134u8, 15u8, 251u8, 250u8, 192u8, 83u8, 20u8, 52u8, 205u8, 174u8, 161u8, 252u8, 111u8, 138u8, 245u8, 122u8, 188u8, 125u8, 98u8, 204u8, 87u8, 27u8, 212u8, 13u8, 242u8, 155u8, 124u8, 240u8, 49u8, 142u8, 150u8, 210u8, 138u8, 82u8, 72u8, 31u8, 237u8, 13u8, 140u8, 189u8, 169u8, 201u8, 201u8, 119u8, 148u8, 1u8, 128u8, 216u8, 57u8, 98u8, 92u8, 211u8, 10u8, 78u8, 180u8, 240u8, 151u8, 117u8, 28u8, 73u8, 99u8, 188u8, 121u8, 137u8, 151u8, 33u8, 214u8, 117u8, 41u8, 8u8, 71u8, 209u8, 238u8, 170u8, 171u8, 100u8, 0u8, 103u8, 229u8, 162u8, 103u8, 202u8, 131u8, 152u8, 112u8, 222u8, 61u8, 19u8, 208u8, 129u8, 178u8, 151u8, 164u8, 113u8, 186u8, 242u8, 170u8, 141u8, 143u8, 211u8, 251u8, 27u8, 217u8, 251u8, 114u8, 55u8, 197u8, 251u8, 23u8, 105u8, 1u8, 44u8, 138u8, 51u8, 122u8, 206u8, 111u8, 11u8, 217u8, 83u8, 218u8, 140u8, 25u8, 141u8, 97u8, 105u8, 47u8, 30u8, 120u8, 173u8, 29u8, 252u8, 134u8, 90u8, 4u8, 66u8, 186u8, 75u8, 187u8, 150u8, 7u8, 242u8, 207u8, 226u8, 163u8, 13u8, 205u8, 129u8, 207u8, 15u8, 137u8, 118u8, 208u8, 182u8, 198u8, 100u8, 200u8, 19u8, 120u8, 113u8, 66u8, 238u8, 78u8, 75u8, 176u8, 195u8, 230u8, 144u8, 134u8, 42u8, 8u8, 4u8, 236u8, 64u8, 71u8, 143u8, 27u8, 49u8, 4u8, 11u8, 122u8, 174u8, 136u8, 123u8, 35u8, 84u8, 225u8, 218u8, 2u8, 4u8, 173u8, 111u8, 212u8, 199u8, 200u8, 210u8, 145u8, 37u8, 48u8, 77u8, 208u8, 238u8, 117u8, 37u8, 175u8, 12u8, 240u8, 167u8, 4u8, 124u8, 241u8, 106u8, 214u8, 140u8, 252u8, 135u8, 164u8, 16u8, 84u8, 83u8, 45u8, 233u8, 175u8, 163u8, 249u8, 70u8, 185u8, 154u8, 212u8, 15u8, 88u8, 51u8, 7u8, 226u8, 198u8, 8u8, 237u8, 216u8, 238u8, 181u8, 157u8, 250u8, 83u8, 108u8, 102u8, 238u8, 2u8, 131u8, 76u8, 136u8, 76u8, 245u8, 107u8, 226u8, 103u8, 82u8, 157u8, 51u8, 76u8, 10u8, 94u8, 94u8, 135u8, 200u8, 231u8, 193u8, 135u8, 250u8, 21u8, 111u8, 114u8, 28u8, 22u8, 45u8, 219u8, 237u8, 157u8, 194u8, 41u8, 163u8, 201u8, 124u8, 225u8, 28u8, 163u8, 0u8, 186u8, 209u8, 134u8, 84u8, 112u8, 221u8, 227u8]
+    let errors: [u8; 280] = [206u8, 181u8, 144u8, 198u8, 59u8, 152u8, 23u8, 133u8, 246u8, 151u8, 191u8, 8u8, 145u8, 23u8, 61u8, 92u8, 8u8, 228u8, 14u8, 72u8, 189u8, 36u8, 100u8, 176u8, 95u8, 7u8, 206u8, 184u8, 41u8, 5u8, 112u8, 9u8, 117u8, 6u8, 179u8, 114u8, 5u8, 161u8, 87u8, 152u8, 114u8, 5u8, 234u8, 189u8, 154u8, 165u8, 20u8, 24u8, 47u8, 35u8, 106u8, 44u8, 128u8, 95u8, 202u8, 101u8, 65u8, 70u8, 153u8, 118u8, 117u8, 34u8, 83u8, 37u8, 251u8, 34u8, 1u8, 203u8, 237u8, 210u8, 25u8, 19u8, 112u8, 195u8, 219u8, 199u8, 176u8, 136u8, 116u8, 227u8, 225u8, 82u8, 61u8, 70u8, 60u8, 91u8, 50u8, 175u8, 243u8, 220u8, 50u8, 162u8, 5u8, 182u8, 68u8, 198u8, 68u8, 242u8, 148u8, 52u8, 141u8, 251u8, 171u8, 9u8, 9u8, 150u8, 184u8, 252u8, 140u8, 122u8, 237u8, 79u8, 154u8, 132u8, 35u8, 250u8, 33u8, 14u8, 36u8, 35u8, 37u8, 177u8, 245u8, 185u8, 198u8, 8u8, 213u8, 7u8, 23u8, 97u8, 90u8, 159u8, 19u8, 103u8, 48u8, 69u8, 179u8, 199u8, 162u8, 135u8, 10u8, 24u8, 69u8, 157u8, 250u8, 54u8, 29u8, 173u8, 170u8, 65u8, 182u8, 211u8, 70u8, 141u8, 240u8, 92u8, 222u8, 167u8, 107u8, 183u8, 7u8, 176u8, 25u8, 40u8, 162u8, 122u8, 104u8, 143u8, 214u8, 21u8, 93u8, 38u8, 205u8, 74u8, 169u8, 120u8, 33u8, 9u8, 118u8, 158u8, 136u8, 186u8, 204u8, 130u8, 11u8, 182u8, 204u8, 126u8, 220u8, 90u8, 244u8, 123u8, 21u8, 127u8, 246u8, 37u8, 7u8, 169u8, 23u8, 202u8, 177u8, 154u8, 33u8, 149u8, 141u8, 164u8, 8u8, 195u8, 221u8, 111u8, 134u8, 167u8, 222u8, 171u8, 96u8, 225u8, 225u8, 78u8, 235u8, 229u8, 103u8, 185u8, 150u8, 145u8, 40u8, 80u8, 59u8, 218u8, 32u8, 110u8, 47u8, 199u8, 79u8, 10u8, 244u8, 204u8, 252u8, 88u8, 42u8, 107u8, 244u8, 231u8, 11u8, 81u8, 227u8, 203u8, 189u8, 182u8, 125u8, 108u8, 109u8, 209u8, 44u8, 162u8, 19u8, 94u8, 13u8, 196u8, 17u8, 152u8, 235u8, 20u8, 154u8, 34u8, 106u8, 197u8, 0u8, 230u8, 183u8, 244u8, 209u8, 205u8, 61u8, 207u8, 142u8, 191u8, 42u8, 163u8, 143u8, 142u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    assert total >= 733u64
+    pq_structure_arr_eq(out, 0u64, message)
+    pq_structure_arr_eq(out, 453u64, errors)
+}
+
+// src/tests/structure.rs: structure_codewords_seed_57
+test "structure_codewords_seed_57" {
+    let version: Version = .V03
+    let quality: Ecl = .Q
+    let data: [u8; 34] = [150u8, 154u8, 4u8, 57u8, 131u8, 82u8, 250u8, 122u8, 74u8, 251u8, 249u8, 111u8, 162u8, 213u8, 226u8, 96u8, 5u8, 221u8, 188u8, 42u8, 132u8, 233u8, 154u8, 95u8, 96u8, 101u8, 250u8, 27u8, 167u8, 225u8, 185u8, 149u8, 174u8, 124u8]
+    let message: [u8; 34] = [150u8, 221u8, 154u8, 188u8, 4u8, 42u8, 57u8, 132u8, 131u8, 233u8, 82u8, 154u8, 250u8, 95u8, 122u8, 96u8, 74u8, 101u8, 251u8, 250u8, 249u8, 27u8, 111u8, 167u8, 162u8, 225u8, 213u8, 185u8, 226u8, 149u8, 96u8, 174u8, 5u8, 124u8]
+    let errors: [u8; 36] = [206u8, 0u8, 168u8, 196u8, 17u8, 49u8, 126u8, 61u8, 120u8, 99u8, 183u8, 113u8, 218u8, 138u8, 137u8, 196u8, 118u8, 150u8, 204u8, 134u8, 53u8, 174u8, 77u8, 202u8, 129u8, 112u8, 167u8, 38u8, 240u8, 12u8, 36u8, 137u8, 50u8, 29u8, 32u8, 145u8]
+    let out: [u8; 3706] = [0; 3706]
+    let total = pq_structure_run(version, quality, data, mut out)
+    assert total >= 70u64
+    pq_structure_arr_eq(out, 0u64, message)
+    pq_structure_arr_eq(out, 34u64, errors)
+}
+
+priv fn pq_word_bit(words: [u64; 531], y: u64, x: u64) -> bool {
+    ((words[y * ROW_WORDS + x / 64u64] >> (x % 64u64)) & 1u64) != 0u64
+}
+
+// src/tests/structure.rs: placement
+test "placement" {
+    let version: Version = .V02
+    let vi = version_index(version)
+    let max_bytes: u64 = total_codewords(vi)
+    let cw: [u8; 44] = [0; 44]
+    for i in 0..max_bytes {
+        cw[i] = (i * 11u64).to_u8()
+    }
+    let b = pq_make_placed(version, cw)
+    // results bit i is bit 7-(i%8) of byte i/8 of the pushed bytes.
+    let results: [bool; 352] = [false; 352]
+    for i in 0..44u64 {
+        let tmp: u8 = (i * 11u64).to_u8()
+        for k in 0..8u64 {
+            results[i * 8u64 + k] = ((tmp >> (7u8 - k.to_u8())) & 1u8) != 0u8
+        }
+    }
+
+    let start: u64 = 0
+    for i in 0..16u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 24u64 - i, 24u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 24u64 - i, 23u64)
+    }
+    start += 16u64 * 2u64
+    for i in 0..16u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 9u64 + i, 22u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 9u64 + i, 21u64)
+    }
+    start += 16u64 * 2u64
+    for i in 0..4u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 24u64 - i, 20u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 24u64 - i, 19u64)
+    }
+    start += 4u64 * 2u64
+    for i in 0..7u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 24u64 - 9u64 - i, 20u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 24u64 - 9u64 - i, 19u64)
+    }
+    start += 7u64 * 2u64
+    for i in 0..7u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 9u64 + i, 18u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 9u64 + i, 17u64)
+    }
+    start += 7u64 * 2u64
+    for i in 0..4u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 21u64 + i, 18u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 21u64 + i, 17u64)
+    }
+    start += 4u64 * 2u64
+    for i in 0..4u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 24u64 - i, 16u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 24u64 - i, 15u64)
+    }
+    start += 4u64 * 2u64
+    for i in 0..5u64 {
+        assert results[start + i] == pq_word_bit(b.words, 20u64 - i, 15u64)
+    }
+    start += 5u64
+    for i in 0..9u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 15u64 - i, 16u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 15u64 - i, 15u64)
+    }
+    start += 9u64 * 2u64
+    for i in 0..6u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 5u64 - i, 16u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 5u64 - i, 15u64)
+    }
+    start += 6u64 * 2u64
+    for i in 0..6u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, i, 14u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, i, 13u64)
+    }
+    start += 6u64 * 2u64
+    for i in 0..18u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 7u64 + i, 14u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 7u64 + i, 13u64)
+    }
+    start += 18u64 * 2u64
+    for i in 0..18u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 24u64 - i, 12u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 24u64 - i, 11u64)
+    }
+    start += 18u64 * 2u64
+    for i in 0..6u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 5u64 - i, 12u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 5u64 - i, 11u64)
+    }
+    start += 6u64 * 2u64
+    for i in 0..6u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, i, 10u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, i, 9u64)
+    }
+    start += 6u64 * 2u64
+    for i in 0..18u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 7u64 + i, 10u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 7u64 + i, 9u64)
+    }
+    start += 18u64 * 2u64
+    for i in 0..8u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 16u64 - i, 8u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 16u64 - i, 7u64)
+    }
+    start += 8u64 * 2u64
+    for i in 0..8u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 9u64 + i, 5u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 9u64 + i, 4u64)
+    }
+    start += 8u64 * 2u64
+    for i in 0..8u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 16u64 - i, 3u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 16u64 - i, 2u64)
+    }
+    start += 8u64 * 2u64
+    for i in 0..4u64 {
+        assert results[start + i * 2u64] == pq_word_bit(b.words, 9u64 + i, 1u64)
+        assert results[start + i * 2u64 + 1u64] == pq_word_bit(b.words, 9u64 + i, 0u64)
+    }
+    assert results[results.len() - 1u64] == pq_word_bit(b.words, 13u64, 1u64)
+    assert !pq_word_bit(b.words, 14u64, 0u64)
+    assert !pq_word_bit(b.words, 14u64, 1u64)
+    assert !pq_word_bit(b.words, 15u64, 0u64)
+    assert !pq_word_bit(b.words, 15u64, 1u64)
+    assert !pq_word_bit(b.words, 16u64, 0u64)
+    assert !pq_word_bit(b.words, 16u64, 1u64)
+}

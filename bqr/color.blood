@@ -1,0 +1,68 @@
+namespace bqr
+
+
+/// A colour as text. fast_qr keeps colours verbatim, so any SVG fill or CSS colour works.
+pub struct Color {
+    priv body: str
+}
+
+/// Colour from arbitrary text, kept verbatim (never validated or normalised).
+pub fn Color.from_text(s: str) -> Color {
+    Color { body: s.clone() }
+}
+
+/// Colour from text that the caller already owns, without cloning it.
+pub fn Color.from_owned(move s: str) -> Color {
+    Color { body: move s }
+}
+
+/// Colour from 8-bit red, green and blue channels, as `#rrggbb`.
+pub fn Color.from_rgb(r: u8, g: u8, b: u8) -> Color {
+    Color.from_owned(rgba2hex([r, g, b, 255]))
+}
+
+/// Colour from 8-bit red, green, blue and alpha channels, as `#rrggbb` or `#rrggbbaa`.
+pub fn Color.from_rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color.from_owned(rgba2hex([r, g, b, a]))
+}
+
+/// A 3- or 4-byte colour: RGB or RGBA. fast_qr panics on another length; we
+/// return the default white instead, following this library's no-trap rule.
+pub fn Color.from_bytes(color: [u8]) -> Color {
+    if color.len() == 3 {
+        Color.from_rgb(color[0], color[1], color[2])
+    } else if color.len() == 4 {
+        Color.from_rgba(color[0], color[1], color[2], color[3])
+    } else {
+        Color.from_rgb(255, 255, 255)
+    }
+}
+
+/// The colour text, borrowed from `c`.
+pub fn Color.text(c: Color) -> view str from { c } {
+    c.body
+}
+
+/// An owned copy of the colour text.
+pub fn Color.to_str(c: Color) -> str {
+    c.body.clone()
+}
+
+/// An array of four RGBA channels as `#rrggbb`, or `#rrggbbaa` when alpha is not opaque.
+pub fn rgba2hex(color: [u8; 4]) -> str {
+    let hex = "0123456789abcdef"
+    let out = ""
+    out.push_byte('#')
+    for i in 0..3 {
+        let b = color[i].to_u64()
+        out.push(hex[(b >> 4)..(b >> 4) + 1])
+        out.push(hex[(b & 15)..(b & 15) + 1])
+    }
+    if color[3] != 255 {
+        let b = color[3].to_u64()
+        out.push(hex[(b >> 4)..(b >> 4) + 1])
+        out.push(hex[(b & 15)..(b & 15) + 1])
+    }
+    out
+}
+

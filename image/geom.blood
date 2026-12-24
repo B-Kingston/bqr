@@ -1,0 +1,691 @@
+namespace bqr.image
+
+// Fixed-point edge construction and the 4x4-supersampled scan converter, ported
+// from tiny-skia 0.11.4 (LineEdge, QuadraticEdge, CubicEdge, path_aa/path walk).
+
+@derive(Copy)
+priv struct Pt {
+    x: f32
+    y: f32
+}
+
+@derive(Copy)
+priv struct Cubic {
+    p0: Pt
+    p1: Pt
+    p2: Pt
+    p3: Pt
+}
+
+@derive(Copy)
+priv struct Quad {
+    p0: Pt
+    p1: Pt
+    p2: Pt
+}
+
+priv struct Edge {
+    // LineEdge fields
+    x: i32
+    dx: i32
+    first_y: i32
+    last_y: i32
+    winding: i8
+    prev: u32
+    next: u32
+    // kind: 0 = line, 1 = quadratic curve, 2 = cubic curve
+    kind: u8
+    curve_count: i8
+    curve_shift: u8
+    dshift: u8
+    // Quadratic: p0=qx p1=qy p2=qdx p3=qdy p4=qddx p5=qddy p6=q_last_x p7=q_last_y
+    // Cubic: p0=cx p1=cy p2=cdx p3=cdy p4=cddx p5=cddy p6=cdddx p7=cdddy p8=c_last_x p9=c_last_y
+    p0: i32
+    p1: i32
+    p2: i32
+    p3: i32
+    p4: i32
+    p5: i32
+    p6: i32
+    p7: i32
+    p8: i32
+    p9: i32
+}
+
+priv fn blank_edge() -> Edge {
+    Edge {
+        x: 0i32
+        dx: 0i32
+        first_y: 0i32
+        last_y: 0i32
+        winding: 0i8
+        prev: 0u32
+        next: 0u32
+        kind: 0u8
+        curve_count: 0i8
+        curve_shift: 0u8
+        dshift: 0u8
+        p0: 0i32
+        p1: 0i32
+        p2: 0i32
+        p3: 0i32
+        p4: 0i32
+        p5: 0i32
+        p6: 0i32
+        p7: 0i32
+        p8: 0i32
+        p9: 0i32
+    }
+}
+
+@inline
+priv fn pt(x: f32, y: f32) -> Pt { Pt { x, y } }
+
+@derive(Copy)
+priv struct BBox {
+    minx: f32
+    miny: f32
+    maxx: f32
+    maxy: f32
+}
+
+priv fn bbox_empty(limit: f32) -> BBox {
+    BBox { minx: limit, miny: limit, maxx: -limit, maxy: -limit }
+}
+
+priv fn bbox_add(mut b: BBox, p: Pt) {
+    if p.x < b.minx { b.minx = p.x }
+    if p.y < b.miny { b.miny = p.y }
+    if p.x > b.maxx { b.maxx = p.x }
+    if p.y > b.maxy { b.maxy = p.y }
+}
+
+@inline
+priv fn scale_point(p: Pt, scale: f32) -> (i32, i32) {
+    ((p.x * scale).to_i32(), (p.y * scale).to_i32())
+}
+
+@inline
+@overflow(wrap)
+priv fn lshift32(v: i32, s: i32) -> i32 { v << s }
+
+@inline
+@overflow(wrap)
+priv fn fdot6_round(x: i32) -> i32 { (x + 32i32) >> 6i32 }
+
+@inline
+@overflow(wrap)
+priv fn fdot16_mul(a: i32, b: i32) -> i32 {
+    ((a.to_i64() * b.to_i64()) >> 16i64).to_i32()
+}
+
+@inline
+@overflow(wrap)
+priv fn fdot6_div(a: i32, b: i32) -> i32 {
+    if a >= -32768i32 && a <= 32767i32 {
+        return (a << 16i32) / b
+    }
+    let v: i64 = (a.to_i64() << 16i64) / b.to_i64()
+    if v > 2147483647i64 { 2147483647i32 }
+    else if v < -2147483648i64 { -2147483648i32 }
+    else { v.to_i32() }
+}
+
+@inline
+@overflow(wrap)
+priv fn compute_dy(top: i32, y0: i32) -> i32 {
+    (top << 6i32) + 32i32 - y0
+}
+
+@inline
+@overflow(wrap)
+priv fn cheap_distance(dx: i32, dy: i32) -> i32 {
+    let ax: i32 = std.i32.abs(dx)
+    let ay: i32 = std.i32.abs(dy)
+    if ax > ay { ax + (ay >> 1i32) } else { ay + (ax >> 1i32) }
+}
+
+@inline
+@overflow(wrap)
+priv fn diff_to_shift(dx: i32, dy: i32, shift_aa: i32) -> i32 {
+    let dist: i32 = cheap_distance(dx, dy)
+    let dist2: i32 = (dist + 16i32) >> (3i32 + shift_aa)
+    let lz: i32 = std.u32.leading_zeros(dist2.to_u32()).to_i32()
+    (32i32 - lz) >> 1i32
+}
+
+@inline
+@overflow(wrap)
+priv fn cubic_delta_from_line(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let one: i32 = ((a * 8i32 - b * 15i32 + 6i32 * c + d) * 19i32) >> 9i32
+    let two: i32 = ((a + 6i32 * b - c * 15i32 + d * 8i32) * 19i32) >> 9i32
+    let ao: i32 = std.i32.abs(one)
+    let at: i32 = std.i32.abs(two)
+    if ao > at { ao } else { at }
+}
+
+// Builds the initial line edge from transformed float points (AA uses shift = 2).
+@overflow(wrap)
+priv fn line_edge(p0: Pt, p1: Pt, shift: i32) -> Option<Edge> {
+    let scale: f32 = (1i32 << (shift + 6i32)).to_f32()
+    let x0: i32 = (p0.x * scale).to_i32()
+    let y0: i32 = (p0.y * scale).to_i32()
+    let x1: i32 = (p1.x * scale).to_i32()
+    let y1: i32 = (p1.y * scale).to_i32()
+    let wind: i8 = 1i8
+    if y0 > y1 {
+        let tx: i32 = x0
+        x0 = x1
+        x1 = tx
+        let ty: i32 = y0
+        y0 = y1
+        y1 = ty
+        wind = -1i8
+    }
+    let top: i32 = fdot6_round(y0)
+    let bottom: i32 = fdot6_round(y1)
+    if top == bottom { return .None }
+    let slope: i32 = fdot6_div(x1 - x0, y1 - y0)
+    let dy: i32 = compute_dy(top, y0)
+    let xv: i32 = lshift32(x0 + fdot16_mul(slope, dy), 10i32)
+    let e: Edge = blank_edge()
+    e.x = xv
+    e.dx = slope
+    e.first_y = top
+    e.last_y = bottom - 1i32
+    e.winding = wind
+    e.kind = 0u8
+    .Some(e)
+}
+
+// tiny-skia LineEdge::update on fixed-point (16.16) endpoints: rewrites the
+// curve edge's current line segment in place, preserving kind and links.
+@overflow(wrap)
+priv fn line_edge_update(mut e: Edge, x0_in: i32, y0_in: i32, x1_in: i32, y1_in: i32) -> bool {
+    let y0: i32 = y0_in >> 10i32
+    let y1: i32 = y1_in >> 10i32
+    let top: i32 = fdot6_round(y0)
+    let bottom: i32 = fdot6_round(y1)
+    if top == bottom { return false }
+    let x0: i32 = x0_in >> 10i32
+    let x1: i32 = x1_in >> 10i32
+    let slope: i32 = fdot6_div(x1 - x0, y1 - y0)
+    let dy: i32 = compute_dy(top, y0)
+    e.x = lshift32(x0 + fdot16_mul(slope, dy), 10i32)
+    e.dx = slope
+    e.first_y = top
+    e.last_y = bottom - 1i32
+    true
+}
+
+@inline
+@overflow(wrap)
+priv fn fdot6_to_fixed_div2(v: i32) -> i32 {
+    lshift32(v, 9i32)
+}
+
+@inline
+@overflow(wrap)
+priv fn fdot6_up_shift(v: i32, up: i32) -> i32 {
+    lshift32(v, up)
+}
+
+// tiny-skia QuadraticEdge::update (edge.rs). Returns false when no non-empty
+// line segment is produced.
+@overflow(wrap)
+priv fn quad_edge_update(mut e: Edge) -> bool {
+    let count: i32 = e.curve_count.to_i32()
+    let oldx: i32 = e.p0
+    let oldy: i32 = e.p1
+    let dx: i32 = e.p2
+    let dy: i32 = e.p3
+    let shift: i32 = e.curve_shift.to_i32()
+    let success: bool = false
+    let newx: i32 = oldx
+    let newy: i32 = oldy
+    loop {
+        count -= 1i32
+        if count > 0i32 {
+            newx = oldx + (dx >> shift)
+            dx += e.p4
+            newy = oldy + (dy >> shift)
+            dy += e.p5
+        } else {
+            newx = e.p6
+            newy = e.p7
+        }
+        success = line_edge_update(mut e, oldx, oldy, newx, newy)
+        oldx = newx
+        oldy = newy
+        if count == 0i32 || success { break }
+    }
+    e.p0 = newx
+    e.p1 = newy
+    e.p2 = dx
+    e.p3 = dy
+    e.curve_count = count.to_i8()
+    success
+}
+
+// tiny-skia QuadraticEdge::new (shift = 2 for AA fills).
+@overflow(wrap)
+priv fn quad_edge_new(p: Quad, shift_in: i32) -> Option<Edge> {
+    let scale: f32 = (1i32 << (shift_in + 6i32)).to_f32()
+    let (x0, y0) = scale_point(p.p0, scale)
+    let (x1, y1) = scale_point(p.p1, scale)
+    let (x2, y2) = scale_point(p.p2, scale)
+    let wind: i8 = 1i8
+    if y0 > y2 {
+        let tx: i32 = x0
+        x0 = x2
+        x2 = tx
+        let ty: i32 = y0
+        y0 = y2
+        y2 = ty
+        wind = -1i8
+    }
+    let top: i32 = fdot6_round(y0)
+    let bottom: i32 = fdot6_round(y2)
+    if top == bottom { return .None }
+    let dx: i32 = (lshift32(x1, 1i32) - x0 - x2) >> 2i32
+    let dy: i32 = (lshift32(y1, 1i32) - y0 - y2) >> 2i32
+    let sh: i32 = diff_to_shift(dx, dy, shift_in)
+    if sh == 0i32 { sh = 1i32 } else if sh > 6i32 { sh = 6i32 }
+    let curve_count: i32 = 1i32 << sh
+    let curve_shift: i32 = sh - 1i32
+    let a: i32 = fdot6_to_fixed_div2(x0 - x1 - x1 + x2)
+    let b: i32 = lshift32(x1 - x0, 10i32)
+    let qx: i32 = lshift32(x0, 10i32)
+    let qdx: i32 = b + (a >> sh)
+    let qddx: i32 = a >> (sh - 1i32)
+    let ay: i32 = fdot6_to_fixed_div2(y0 - y1 - y1 + y2)
+    let by: i32 = lshift32(y1 - y0, 10i32)
+    let qy: i32 = lshift32(y0, 10i32)
+    let qdy: i32 = by + (ay >> sh)
+    let qddy: i32 = ay >> (sh - 1i32)
+    let q_last_x: i32 = lshift32(x2, 10i32)
+    let q_last_y: i32 = lshift32(y2, 10i32)
+    let e: Edge = blank_edge()
+    e.kind = 1u8
+    e.winding = wind
+    e.curve_count = curve_count.to_i8()
+    e.curve_shift = curve_shift.to_u8()
+    e.p0 = qx
+    e.p1 = qy
+    e.p2 = qdx
+    e.p3 = qdy
+    e.p4 = qddx
+    e.p5 = qddy
+    e.p6 = q_last_x
+    e.p7 = q_last_y
+    if !quad_edge_update(mut e) { return .None }
+    .Some(e)
+}
+
+// tiny-skia CubicEdge::update (edge.rs).
+@overflow(wrap)
+priv fn cubic_edge_update(mut e: Edge) -> bool {
+    let count: i32 = e.curve_count.to_i32()
+    let oldx: i32 = e.p0
+    let oldy: i32 = e.p1
+    let ddshift: i32 = e.curve_shift.to_i32()
+    let dshift: i32 = e.dshift.to_i32()
+    let success: bool = false
+    let newx: i32 = oldx
+    let newy: i32 = oldy
+    loop {
+        count += 1i32
+        if count < 0i32 {
+            newx = oldx + (e.p2 >> dshift)
+            e.p2 += e.p4 >> ddshift
+            e.p4 += e.p6
+            newy = oldy + (e.p3 >> dshift)
+            e.p3 += e.p5 >> ddshift
+            e.p5 += e.p7
+        } else {
+            newx = e.p8
+            newy = e.p9
+        }
+        // Fixed point can drive newy below oldy; tiny-skia pins it.
+        if newy < oldy { newy = oldy }
+        success = line_edge_update(mut e, oldx, oldy, newx, newy)
+        oldx = newx
+        oldy = newy
+        if count == 0i32 || success { break }
+    }
+    e.p0 = newx
+    e.p1 = newy
+    e.curve_count = count.to_i8()
+    success
+}
+
+// tiny-skia CubicEdge::new (shift = 2 for AA fills, sort_y = true).
+@overflow(wrap)
+priv fn cubic_edge_new(p: Cubic, shift_in: i32) -> Option<Edge> {
+    let scale: f32 = (1i32 << (shift_in + 6i32)).to_f32()
+    let (x0, y0) = scale_point(p.p0, scale)
+    let (x1, y1) = scale_point(p.p1, scale)
+    let (x2, y2) = scale_point(p.p2, scale)
+    let (x3, y3) = scale_point(p.p3, scale)
+    let wind: i8 = 1i8
+    if y0 > y3 {
+        let tx: i32 = x0
+        x0 = x3
+        x3 = tx
+        let tx1: i32 = x1
+        x1 = x2
+        x2 = tx1
+        let ty: i32 = y0
+        y0 = y3
+        y3 = ty
+        let ty1: i32 = y1
+        y1 = y2
+        y2 = ty1
+        wind = -1i8
+    }
+    let top: i32 = fdot6_round(y0)
+    let bot: i32 = fdot6_round(y3)
+    if top == bot { return .None }
+    let dx: i32 = cubic_delta_from_line(x0, x1, x2, x3)
+    let dy: i32 = cubic_delta_from_line(y0, y1, y2, y3)
+    let sh: i32 = diff_to_shift(dx, dy, 2i32) + 1i32
+    if sh > 6i32 { sh = 6i32 }
+    let up_shift: i32 = 6i32
+    let down_shift: i32 = sh + up_shift - 10i32
+    if down_shift < 0i32 {
+        down_shift = 0i32
+        up_shift = 10i32 - sh
+    }
+    let curve_count: i32 = lshift32(-1i32, sh)
+    let curve_shift: i32 = sh
+    let dshift: i32 = down_shift
+    let b: i32 = fdot6_up_shift(3i32 * (x1 - x0), up_shift)
+    let c: i32 = fdot6_up_shift(3i32 * (x0 - x1 - x1 + x2), up_shift)
+    let d: i32 = fdot6_up_shift(x3 + 3i32 * (x1 - x2) - x0, up_shift)
+    let cx: i32 = lshift32(x0, 10i32)
+    let cdx: i32 = b + (c >> sh) + (d >> (2i32 * sh))
+    let cddx: i32 = 2i32 * c + ((3i32 * d) >> (sh - 1i32))
+    let cdddx: i32 = (3i32 * d) >> (sh - 1i32)
+    let by: i32 = fdot6_up_shift(3i32 * (y1 - y0), up_shift)
+    let cy_c: i32 = fdot6_up_shift(3i32 * (y0 - y1 - y1 + y2), up_shift)
+    let dy_c: i32 = fdot6_up_shift(y3 + 3i32 * (y1 - y2) - y0, up_shift)
+    let cy: i32 = lshift32(y0, 10i32)
+    let cdy: i32 = by + (cy_c >> sh) + (dy_c >> (2i32 * sh))
+    let cddy: i32 = 2i32 * cy_c + ((3i32 * dy_c) >> (sh - 1i32))
+    let cdddy: i32 = (3i32 * dy_c) >> (sh - 1i32)
+    let c_last_x: i32 = lshift32(x3, 10i32)
+    let c_last_y: i32 = lshift32(y3, 10i32)
+    let e: Edge = blank_edge()
+    e.kind = 2u8
+    e.winding = wind
+    e.curve_count = curve_count.to_i8()
+    e.curve_shift = curve_shift.to_u8()
+    e.dshift = dshift.to_u8()
+    e.p0 = cx
+    e.p1 = cy
+    e.p2 = cdx
+    e.p3 = cdy
+    e.p4 = cddx
+    e.p5 = cddy
+    e.p6 = cdddx
+    e.p7 = cdddy
+    e.p8 = c_last_x
+    e.p9 = c_last_y
+    if !cubic_edge_update(mut e) { return .None }
+    .Some(e)
+}
+
+// Appends one persistent tiny-skia QuadraticEdge to out.
+priv fn quad_edges(p: Quad, mut out: Vec<Edge>) {
+    match quad_edge_new(p, 2i32) {
+        .Some(e) => out.push(e)
+        .None => {},
+    }
+}
+
+// Appends one persistent tiny-skia CubicEdge to out.
+priv fn cubic_edges(p: Cubic, mut out: Vec<Edge>) {
+    match cubic_edge_new(p, 2i32) {
+        .Some(e) => out.push(e)
+        .None => {},
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scan converter
+
+@inline
+@overflow(wrap)
+priv fn add_alpha(mut cov: [u8], x: u64, y: u64, a: u8, width: u64) {
+    if x >= width { return }
+    let idx: u64 = y * width + x
+    let old: u32 = cov[idx].to_u32()
+    let sum: u32 = old + a.to_u32()
+    cov[idx] = if sum > 255u32 { 255u8 } else { sum.to_u8() }
+}
+
+@inline
+@overflow(wrap)
+priv fn add_span(mut cov: [u8], start_in: i32, stop_in: i32, cy: i32, width: u64, height: u64) {
+    let start: i32 = start_in
+    let stop: i32 = stop_in
+    if stop <= start { return }
+    let iy: i32 = cy >> 2i32
+    if iy < 0i32 || iy.to_u64() >= height { return }
+    let w4: i32 = (width * 4u64).to_i32()
+    if start < 0i32 { start = 0i32 }
+    if stop > w4 { stop = w4 }
+    if stop <= start { return }
+    let fb: i32 = start & 3i32
+    let fe: i32 = stop & 3i32
+    let n: i32 = (stop >> 2i32) - (start >> 2i32) - 1i32
+    if n < 0i32 {
+        fb = fe - fb
+        n = 0i32
+        fe = 0i32
+    } else {
+        if fb == 0i32 {
+            n += 1i32
+        } else {
+            fb = 4i32 - fb
+        }
+    }
+    let max_value: u8 = (64i32 - (((cy & 3i32) + 1i32) >> 2i32)).to_u8()
+    let x0: i32 = start >> 2i32
+    if fb != 0i32 {
+        add_alpha(mut cov, x0.to_u64(), iy.to_u64(), (fb * 16i32).to_u8(), width)
+        x0 += 1i32
+    }
+    let k: i32 = 0i32
+    while k < n {
+        add_alpha(mut cov, (x0 + k).to_u64(), iy.to_u64(), max_value, width)
+        k += 1i32
+    }
+    x0 += n
+    if fe != 0i32 {
+        add_alpha(mut cov, x0.to_u64(), iy.to_u64(), (fe * 16i32).to_u8(), width)
+    }
+}
+
+priv fn edge_remove(mut edges: Vec<Edge>, curr_idx: u64) {
+    let p: u64 = edges[curr_idx].prev.to_u64()
+    let n: u64 = edges[curr_idx].next.to_u64()
+    edges[p].next = n.to_u32()
+    edges[n].prev = p.to_u32()
+}
+
+priv fn edge_insert_after(mut edges: Vec<Edge>, curr_idx: u64, after_idx: u64) {
+    edges[curr_idx].prev = after_idx.to_u32()
+    edges[curr_idx].next = edges[after_idx].next
+    let after_next: u64 = edges[after_idx].next.to_u64()
+    edges[after_next].prev = curr_idx.to_u32()
+    edges[after_idx].next = curr_idx.to_u32()
+}
+
+priv fn edge_backward_insert_based_on_x(mut edges: Vec<Edge>, curr_idx: u64) {
+    let x: i32 = edges[curr_idx].x
+    let prev_idx: u64 = edges[curr_idx].prev.to_u64()
+    while prev_idx != 0u64 {
+        if edges[prev_idx].x > x {
+            prev_idx = edges[prev_idx].prev.to_u64()
+        } else {
+            break
+        }
+    }
+    let next_idx: u64 = edges[prev_idx].next.to_u64()
+    if next_idx != curr_idx {
+        edge_remove(mut edges, curr_idx)
+        edge_insert_after(mut edges, curr_idx, prev_idx)
+    }
+}
+
+priv fn edge_backward_insert_start(edges: Vec<Edge>, prev_idx_in: u64, x: i32) -> u64 {
+    let prev_idx: u64 = prev_idx_in
+    while prev_idx != 0u64 {
+        prev_idx = edges[prev_idx].prev.to_u64()
+        if edges[prev_idx].x <= x { break }
+    }
+    prev_idx
+}
+
+priv fn edge_insert_new_edges(mut edges: Vec<Edge>, new_idx_in: u64, curr_y: i32) {
+    let new_idx: u64 = new_idx_in
+    if edges[new_idx].first_y != curr_y { return }
+    let prev_idx: u64 = edges[new_idx].prev.to_u64()
+    if edges[prev_idx].x <= edges[new_idx].x { return }
+    let start_idx: u64 = edge_backward_insert_start(edges, prev_idx, edges[new_idx].x)
+    loop {
+        let next_idx: u64 = edges[new_idx].next.to_u64()
+        let keep_edge: bool = false
+        loop {
+            let after_idx: u64 = edges[start_idx].next.to_u64()
+            if after_idx == new_idx {
+                keep_edge = true
+                break
+            }
+            if edges[after_idx].x >= edges[new_idx].x { break }
+            start_idx = after_idx
+        }
+        if !keep_edge {
+            edge_remove(mut edges, new_idx)
+            edge_insert_after(mut edges, new_idx, start_idx)
+        }
+        start_idx = new_idx
+        new_idx = next_idx
+        if edges[new_idx].first_y != curr_y { break }
+    }
+}
+
+// Fills cov (width * height) with 4x4 supersampled coverage for the layer edges.
+// Ports tiny-skia scan::path::walk_edges, backward_insert_edge_based_on_x,
+// and insert_new_edges with a persistent linked-list active edge order.
+@overflow(wrap)
+priv fn scan_edges(mut edges: Vec<Edge>, width: u64, height: u64, mut cov: Vec<u8>) {
+    if edges.len() == 0u64 { return }
+    edges.sort_by({ a: Edge, b: Edge => if a.first_y != b.first_y { a.first_y.cmp(b.first_y) } else { a.x.cmp(b.x) } })
+    let max_y_sup: i32 = (height * 4u64).to_i32() - 1i32
+    let min_first: i32 = 2147483647i32
+    let max_last: i32 = -2147483648i32
+    let i: u64 = 0u64
+    while i < edges.len() {
+        if edges[i].first_y < min_first { min_first = edges[i].first_y }
+        // Persistent curve edges extend past their first segment's last_y.
+        let e_last: i32 = edges[i].last_y
+        let end_last: i32 = if edges[i].kind == 1u8 {
+            fdot6_round(edges[i].p7 >> 10i32) - 1i32
+        } else if edges[i].kind == 2u8 {
+            fdot6_round(edges[i].p9 >> 10i32) - 1i32
+        } else {
+            e_last
+        }
+        let full_last: i32 = if end_last > e_last { end_last } else { e_last }
+        if full_last > max_last { max_last = full_last }
+        i += 1u64
+    }
+    if min_first < 0i32 { min_first = 0i32 }
+    if max_last > max_y_sup { max_last = max_y_sup }
+    if min_first > max_last { return }
+    let m: u64 = edges.len()
+    let work: Vec<Edge> = Vec.with_capacity(m + 2u64)
+    let head: Edge = blank_edge()
+    head.x = -2147483648i32
+    head.first_y = -2147483648i32
+    head.prev = 0u32
+    head.next = 1u32
+    work.push(head)
+    let j: u64 = 0u64
+    while j < m {
+        work.push(edges[j].clone())
+        j += 1u64
+    }
+    let tail: Edge = blank_edge()
+    tail.first_y = 2147483647i32
+    tail.prev = m.to_u32()
+    tail.next = (m + 1u64).to_u32()
+    work.push(tail)
+    j = 1u64
+    while j <= m {
+        work[j].prev = (j - 1u64).to_u32()
+        work[j].next = (j + 1u64).to_u32()
+        j += 1u64
+    }
+    let cy: i32 = min_first
+    while cy <= max_last {
+        let w: i32 = 0i32
+        let leftx: i32 = 0i32
+        let prev_x: i32 = work[0u64].x
+        let curr_idx: u64 = work[0u64].next.to_u64()
+        while work[curr_idx].first_y <= cy {
+            let x: i32 = (work[curr_idx].x + 32768i32) >> 16i32
+            if w == 0i32 { leftx = x }
+            w += work[curr_idx].winding.to_i32()
+            if w == 0i32 {
+                add_span(mut cov.view_of_mut(), leftx, x, cy, width, height)
+            }
+            let next_idx: u64 = work[curr_idx].next.to_u64()
+            if work[curr_idx].last_y == cy {
+                // Line edges finish; curve edges step to their next line.
+                if work[curr_idx].kind == 0u8 {
+                    edge_remove(mut work, curr_idx)
+                } else if work[curr_idx].kind == 1u8 {
+                    if work[curr_idx].curve_count > 0i8 && quad_edge_update(mut work[curr_idx]) {
+                        let new_x: i32 = work[curr_idx].x
+                        if new_x < prev_x {
+                            edge_backward_insert_based_on_x(mut work, curr_idx)
+                        } else {
+                            prev_x = new_x
+                        }
+                    } else {
+                        edge_remove(mut work, curr_idx)
+                    }
+                } else {
+                    if work[curr_idx].curve_count < 0i8 && cubic_edge_update(mut work[curr_idx]) {
+                        let new_x: i32 = work[curr_idx].x
+                        if new_x < prev_x {
+                            edge_backward_insert_based_on_x(mut work, curr_idx)
+                        } else {
+                            prev_x = new_x
+                        }
+                    } else {
+                        edge_remove(mut work, curr_idx)
+                    }
+                }
+            } else {
+                let new_x: i32 = work[curr_idx].x + work[curr_idx].dx
+                work[curr_idx].x = new_x
+                if new_x < prev_x {
+                    edge_backward_insert_based_on_x(mut work, curr_idx)
+                } else {
+                    prev_x = new_x
+                }
+            }
+            curr_idx = next_idx
+        }
+        if w != 0i32 {
+            add_span(mut cov.view_of_mut(), leftx, (width * 4u64).to_i32(), cy, width, height)
+        }
+        cy += 1i32
+        if cy > max_last { break }
+        edge_insert_new_edges(mut work, curr_idx, cy)
+    }
+}

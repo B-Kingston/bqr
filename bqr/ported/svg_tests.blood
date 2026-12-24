@@ -1,0 +1,87 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/svg.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names, inputs and expected values; SvgBuilder methods map to SvgOptions.with_* and to_svg.
+
+priv fn pq_svg_count(s: str, needle: str) -> u64 {
+    let count: u64 = 0u64
+    let pos: u64 = 0u64
+    while true {
+        match (try { s.find_from(needle, pos)? }) {
+            .Ok(i) => {
+                count += 1u64
+                pos = i + needle.len()
+            }
+            .Err(_) => break,
+        }
+    }
+    count
+}
+
+test "it_embeds_an_image_via_data_uri" {
+    let image_base64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFUlEQVR4AWP4oyVDEhrGGkY1jGoAABACQhA+7XDPAAAAAElFTkSuQmCC"
+    let data_uri = "data:image/png;base64,$image_base64"
+    let qrcode = encode(b"https://example.com/", Options { ecl: .Some(.H) })?
+    let svg = to_svg(qrcode, SvgOptions.default().with_image(data_uri))
+    let expected_href = "href=\"data:image/png;base64,$image_base64\""
+    assert svg.contains(expected_href)
+}
+
+test "check_svg_is_not_inverted" {
+    let qrcode = encode(b"Test", Options { ecl: .Some(.M), version: .Some(.V01) })?
+    let svg = to_svg(qrcode, SvgOptions.default().with_margin(4u64))
+    let size = qrcode.size()
+    for y in 0..size {
+        for x in 0..size {
+            if qrcode.is_dark(y, x) {
+                let expected = "M${x + 4u64},${y + 4u64}"
+                assert svg.contains(expected)
+            }
+        }
+    }
+}
+
+test "square_paths_use_crisp_edges" {
+    let crisp = "shape-rendering=\"crispEdges\""
+    let qrcode = encode(b"https://example.com/", Options.default())?
+    let svg = to_svg(qrcode, SvgOptions.default())
+    assert pq_svg_count(svg, crisp) == 1u64
+    let svg2 = to_svg(qrcode, SvgOptions.default().with_shape(.Square))
+    assert pq_svg_count(svg2, crisp) == 1u64
+    let shapes: [Shape; 3] = [.Circle, .RoundedSquare, .Diamond]
+    for i in 0..3u64 {
+        let s = to_svg(qrcode, SvgOptions.default().with_shape(shapes[i]))
+        assert !s.contains(crisp)
+    }
+    let svg3 = to_svg(qrcode, SvgOptions.default().with_shape(.Square).with_shape(.Circle))
+    assert pq_svg_count(svg3, crisp) == 1u64
+}
+
+test "svg_escapes_image_href" {
+    let qr = encode(b"hi", Options.default())?
+    let svg = to_svg(qr, SvgOptions.default().with_image("https://x.com/a.png?a=1&b=\"2\"<'>"))
+    assert svg.contains("href=\"https://x.com/a.png?a=1&amp;b=&quot;2&quot;&lt;&apos;&gt;\"")
+}
+
+test "svg_escapes_colors" {
+    let qr = encode(b"hi", Options.default())?
+    let svg = to_svg(qr, SvgOptions.default()
+        .with_background_color(Color.from_text("red\"/><script>"))
+        .with_module_color(Color.from_text("a&b"))
+        .with_shape_color(.Circle, Color.from_text("<c>"))
+        .with_image("x")
+        .with_image_background_color(Color.from_text("'")))
+    assert !svg.contains("<script>")
+    assert svg.contains("fill=\"red&quot;/&gt;&lt;script&gt;\"")
+    assert svg.contains("fill=\"&lt;c&gt;\"")
+    assert svg.contains("fill=\"&apos;\"")
+}
+
+test "svg_rounded_square_stroke_only_for_that_shape" {
+    let qr = encode(b"hi", Options.default())?
+    let svg = to_svg(qr, SvgOptions.default().with_shape(.Square).with_shape(.RoundedSquare))
+    assert pq_svg_count(svg, "stroke-width") == 1u64
+    let svg2 = to_svg(qr, SvgOptions.default().with_shape(.Circle))
+    assert !svg2.contains("stroke-width")
+}

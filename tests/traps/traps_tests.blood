@@ -1,0 +1,45 @@
+namespace bqr.traps
+
+test "module_type traps for raw bytes that hold no type" {
+    provide { std.test.TrapChild } {
+        for raw in [16u8, 17u8, 30u8, 31u8, 32u8, 255u8] {
+            let m = bqr.Module { raw: raw }
+            std.test.expect_trap({ => let _ = m.module_type() })
+        }
+    }
+}
+
+test "QrCode accessors and editors trap out of symbol bounds" {
+    provide { std.test.TrapChild } {
+        let q = bqr.QrCode.default(21)?
+        let q69 = bqr.QrCode.default(69)?
+        std.test.expect_trap({ => let _ = q.is_dark(0, 21) })
+        std.test.expect_trap({ => let _ = q.is_dark(0, 177) })
+        std.test.expect_trap({ => let _ = q.is_dark(0, 192) })
+        std.test.expect_trap({ => let _ = q.is_dark(21, 0) })
+        std.test.expect_trap({ => let _ = q.is_dark(69, 0) })
+        std.test.expect_trap({ => let _ = q.module(0, 21) })
+        std.test.expect_trap({ => let _ = q.module(0, 177) })
+        std.test.expect_trap({ => let _ = q.module(0, 192) })
+        std.test.expect_trap({ => let _ = q.module(21, 0) })
+        std.test.expect_trap({ => let _ = q69.module(0, 69) })
+        std.test.expect_trap({ => q.set(0, 21, true) })
+        std.test.expect_trap({ => q.set(0, 177, true) })
+        std.test.expect_trap({ => q.set(0, 192, true) })
+        std.test.expect_trap({ => q.set(21, 0, true) })
+        std.test.expect_trap({ => q69.set(0, 69, true) })
+        std.test.expect_trap({ => q.toggle(0, 21) })
+        std.test.expect_trap({ => q.toggle(0, 177) })
+        std.test.expect_trap({ => q.toggle(0, 192) })
+        std.test.expect_trap({ => q.toggle(21, 0) })
+        std.test.expect_trap({ => q69.toggle(0, 69) })
+        std.test.expect_trap({ => let _ = q.row_word(0, 3) })
+        std.test.expect_trap({ => let _ = q.row_word(0, 4) })
+        std.test.expect_trap({ => let _ = q.row_word(0, 177) })
+        std.test.expect_trap({ => let _ = q.row_word(21, 0) })
+        std.test.expect_trap({ => let _ = q69.row_word(69, 0) })
+        assert q.size() == 21 && q.row_word(0, 2) == 0
+        assert q.row_word(20, 0) == 0
+        assert q69.row_word(68, 2) == 0
+    }
+}

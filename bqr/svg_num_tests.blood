@@ -1,0 +1,82 @@
+namespace bqr
+
+priv fn slow_escape(value: str) -> str {
+    let out: str = ""
+    let n: u64 = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = value.byte(i)
+        if b == '&' {
+            out.push("&amp;")
+        } else if b == '<' {
+            out.push("&lt;")
+        } else if b == '>' {
+            out.push("&gt;")
+        } else if b == '"' {
+            out.push("&quot;")
+        } else if b == '\'' {
+            out.push("&apos;")
+        } else {
+            // Copy one UTF-8 scalar: special bytes are all ASCII, and copying a
+            // whole scalar keeps multi-byte sequences intact.
+            let start: u64 = i
+            i += 1u64
+            while i < n && (value.byte(i) & 192u8) == 128u8 {
+                i += 1u64
+            }
+            let chunk: view str = value[start..i]
+            out.push(chunk)
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+test "decimal table and fallback agree with std push_u64 up to 0..=999 and beyond" {
+    let n: u64 = 0
+    while n <= 999 {
+        let a = std.bytes.Bytes.new()
+        push_decimal(mut a, n)
+        let got = std.bytes.Bytes.into_str(move a) ?? ""
+        let b: str = ""
+        std.text.push_u64(mut b, n)
+        assert got == b
+        assert decimal_len_u64(n) == b.len()
+        n += 1
+    }
+    let bigs: [u64; 7] = [
+        1000, 9999, 100000, 1_000_000_000, 18_446_744_073_709_551_615,
+        10_000_000_000_000_000, 9_223_372_036_854_775_808,
+    ]
+    for x in bigs {
+        let a = std.bytes.Bytes.new()
+        push_decimal(mut a, x)
+        let got = std.bytes.Bytes.into_str(move a) ?? ""
+        let b: str = ""
+        std.text.push_u64(mut b, x)
+        assert got == b
+        assert decimal_len_u64(x) == b.len()
+    }
+}
+
+test "xml escaping and escaped length match byte-by-byte slow escape" {
+    let values: [str; 8] = [
+        "",
+        "plain",
+        "https://x.com/a.png?a=1&b=\"2\"<'>",
+        "red\"/><script>",
+        "a&b<c>d\"e'f",
+        "é&<>'\"",
+        "&amp;",
+        "'&'",
+    ]
+    for value in values {
+        let want = slow_escape(value)
+        let b = std.bytes.Bytes.new()
+        push_xml_escaped(mut b, value)
+        let got = std.bytes.Bytes.into_str(move b) ?? ""
+        assert got == want
+        assert xml_escape_len(value) == want.len()
+    }
+}

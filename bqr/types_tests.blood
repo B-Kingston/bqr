@@ -1,0 +1,46 @@
+namespace bqr
+
+test "versions are ordered and errors read like fast_qr's" {
+    assert Version.V01 < Version.V40
+    assert "${Error.EncodedData}" == "Data too big to be encoded"
+    assert MAX_WIDTH == 177 && ROW_WORDS == 3 && MAX_CODEWORDS == 3706
+}
+
+test "version and mask numbers round-trip and reject out of range" {
+    let numbers: [u64; 40] = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+        11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+        31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    ]
+    let i: u64 = 0
+    for n in numbers {
+        let v = Version.from_number(n) ?? .V01
+        assert Version.from_number(n) is .Some
+        assert v.number() == n
+        assert Version.from_number(n) == .Some(v)
+        i += 1
+    }
+    assert i == 40
+    assert Version.from_number(0).is_none()
+    assert Version.from_number(41).is_none()
+    assert Version.from_number(std.u64.MAX).is_none()
+    assert Version.V01.number() == 1
+    assert Version.V40.number() == 40
+
+    let masks: [Mask; 8] = [
+        Mask.Checkerboard, Mask.HorizontalLines, Mask.VerticalLines, Mask.DiagonalLines,
+        Mask.LargeCheckerboard, Mask.Fields, Mask.Diamonds, Mask.Meadow,
+    ]
+    let j: u64 = 0
+    for m in masks {
+        assert m.number() == j
+        assert Mask.from_number(j) == .Some(m)
+        j += 1
+    }
+    assert j == 8
+    assert Mask.from_number(8).is_none()
+    assert Mask.from_number(std.u64.MAX).is_none()
+    assert Mask.Checkerboard.number() == 0
+    assert Mask.Meadow.number() == 7
+}

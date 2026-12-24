@@ -1,0 +1,899 @@
+namespace bqr.image
+
+// Clipping (line/quad/cubic) and text layout arcs, ported from tiny-skia 0.11.4
+// path_geometry/path64/edge_clipper and kurbo's SVG arc conversion.
+
+@derive(Copy)
+priv struct Clip {
+    left: f32
+    top: f32
+    right: f32
+    bottom: f32
+}
+
+@derive(Copy)
+priv struct LineClip {
+    pts: [Pt; 4]
+    n: u64
+}
+
+@derive(Copy)
+priv struct P64 {
+    x: f64
+    y: f64
+}
+
+@derive(Copy)
+priv struct Cubic64 {
+    p0: P64
+    p1: P64
+    p2: P64
+    p3: P64
+}
+
+@inline
+priv fn f32_nearly_zero(x: f32) -> bool {
+    std.f32.abs(x) <= 0.000244140625f32 // 1/4096
+}
+
+priv fn pin_f64(v: f64, a: f64, b: f64) -> f64 {
+    let lo: f64 = if a < b { a } else { b }
+    let hi: f64 = if a < b { b } else { a }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn pin_f32(v: f32, a: f32, b: f32) -> f32 {
+    let lo: f32 = if a < b { a } else { b }
+    let hi: f32 = if a < b { b } else { a }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn sect_with_horizontal(src0: Pt, src1: Pt, y: f32) -> f32 {
+    let dy: f32 = src1.y - src0.y
+    if f32_nearly_zero(dy) {
+        return (src0.x + src1.x) * 0.5f32
+    }
+    let x0: f64 = src0.x.to_f64()
+    let y0: f64 = src0.y.to_f64()
+    let x1: f64 = src1.x.to_f64()
+    let y1: f64 = src1.y.to_f64()
+    let result: f64 = x0 + (y.to_f64() - y0) * (x1 - x0) / (y1 - y0)
+    pin_f64(result, x0, x1).to_f32()
+}
+
+priv fn sect_with_vertical(src0: Pt, src1: Pt, x: f32) -> f32 {
+    let dx: f32 = src1.x - src0.x
+    if f32_nearly_zero(dx) {
+        return (src0.y + src1.y) * 0.5f32
+    }
+    let x0: f64 = src0.x.to_f64()
+    let y0: f64 = src0.y.to_f64()
+    let x1: f64 = src1.x.to_f64()
+    let y1: f64 = src1.y.to_f64()
+    let result: f64 = y0 + (x.to_f64() - x0) * (y1 - y0) / (x1 - x0)
+    result.to_f32()
+}
+
+priv fn sect_clamp_vertical(src0: Pt, src1: Pt, x: f32) -> f32 {
+    pin_f32(sect_with_vertical(src0, src1, x), src0.y, src1.y)
+}
+
+priv fn line_clip(src0: Pt, src1: Pt, c: Clip) -> LineClip {
+    let empty: LineClip = LineClip { pts: [src0, src1, src0, src1], n: 0u64 }
+    let i0: u64 = if src0.y < src1.y { 0u64 } else { 1u64 }
+    let i1: u64 = 1u64 - i0
+    let s: [Pt; 2] = [src0, src1]
+    if s[i1].y <= c.top { return empty }
+    if s[i0].y >= c.bottom { return empty }
+    let tmp: [Pt; 2] = [src0, src1]
+    if s[i0].y < c.top {
+        tmp[i0] = pt(sect_with_horizontal(src0, src1, c.top), c.top)
+    }
+    if tmp[i1].y > c.bottom {
+        tmp[i1] = pt(sect_with_horizontal(src0, src1, c.bottom), c.bottom)
+    }
+    let idx0: u64 = 0u64
+    let idx1: u64 = 1u64
+    let reverse: bool = false
+    if src0.x < src1.x {
+        idx0 = 0u64
+        idx1 = 1u64
+        reverse = false
+    } else {
+        idx0 = 1u64
+        idx1 = 0u64
+        reverse = true
+    }
+    let res: LineClip = LineClip { pts: [src0, src1, src0, src1], n: 0u64 }
+    if tmp[idx1].x <= c.left {
+        res.pts[0] = pt(c.left, tmp[0].y)
+        res.pts[1] = pt(c.left, tmp[1].y)
+        res.n = 2u64
+        return res
+    }
+    if tmp[idx0].x >= c.right {
+        res.pts[0] = pt(c.right, tmp[0].y)
+        res.pts[1] = pt(c.right, tmp[1].y)
+        res.n = 2u64
+        return res
+    }
+    let out_pts: [Pt; 4] = [src0, src1, src0, src1]
+    let k: u64 = 0u64
+    if tmp[idx0].x < c.left {
+        out_pts[k] = pt(c.left, tmp[idx0].y)
+        k += 1u64
+        out_pts[k] = pt(c.left, sect_clamp_vertical(tmp[0], tmp[1], c.left))
+        k += 1u64
+    } else {
+        out_pts[k] = tmp[idx0]
+        k += 1u64
+    }
+    if tmp[idx1].x > c.right {
+        out_pts[k] = pt(c.right, sect_clamp_vertical(tmp[0], tmp[1], c.right))
+        k += 1u64
+        out_pts[k] = pt(c.right, tmp[idx1].y)
+        k += 1u64
+    } else {
+        out_pts[k] = tmp[idx1]
+        k += 1u64
+    }
+    res.n = k
+    let j: u64 = 0u64
+    while j < k {
+        res.pts[j] = if reverse { out_pts[k - 1u64 - j] } else { out_pts[j] }
+        j += 1u64
+    }
+    res
+}
+
+// Appends line edge(s) for a clipped straight segment.
+priv fn clip_line_append(p0: Pt, p1: Pt, c: Clip, mut edges: Vec<Edge>) {
+    let lc: LineClip = line_clip(p0, p1, c)
+    let i: u64 = 0u64
+    while i + 1u64 < lc.n {
+        match line_edge(lc.pts[i], lc.pts[i + 1u64], 2i32) {
+            .Some(e) => edges.push(e),
+            .None => {},
+        }
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// tiny-skia path64 cubic root solver used by chop_mono_cubic_at_*
+
+priv const F64_EPS: f64 = 2.220446049250313e-16
+priv const F32_EPS: f64 = 1.1920928955078125e-7
+priv const SCALAR_MAX_F32_F64: f64 = 3.402823466e38
+priv const FLT_EPSILON_HALF: f64 = 5.960464477539063e-8
+priv const FLT_EPSILON_CUBED: f64 = 1.6940223069792534e-21
+priv const FLT_EPSILON_INVERSE: f64 = 8388608.0
+
+priv fn key_f32(x: f32) -> i32 {
+    let bits: u32 = x.to_bits()
+    if (bits & 0x8000_0000u32) != 0u32 {
+        (bits & 0x7fff_ffffu32).to_i32().wrapping_neg()
+    } else {
+        bits.to_i32()
+    }
+}
+
+priv fn almost_equal_ulps_f32(a: f32, b: f32) -> bool {
+    let ka: i32 = key_f32(a)
+    let kb: i32 = key_f32(b)
+    ka < kb.wrapping_add(16i32) && kb < ka.wrapping_add(16i32)
+}
+
+priv fn almost_equal_ulps_f64(a: f64, b: f64) -> bool {
+    if std.f64.abs(a) < SCALAR_MAX_F32_F64 && std.f64.abs(b) < SCALAR_MAX_F32_F64 {
+        return almost_equal_ulps_f32(a.to_f32(), b.to_f32())
+    }
+    let mx: f64 = if std.f64.abs(a) > std.f64.abs(b) { std.f64.abs(a) } else { std.f64.abs(b) }
+    if mx == 0.0f64 { return true }
+    std.f64.abs(a - b) / mx < (F32_EPS * 16.0f64)
+}
+
+priv fn approx_zero64(x: f64) -> bool { std.f64.abs(x) < F64_EPS }
+priv fn approx_zero_cubed(x: f64) -> bool { std.f64.abs(x) < FLT_EPSILON_CUBED }
+priv fn approx_zero_when_compared_to(x: f64, other: f64) -> bool {
+    x == 0.0f64 || std.f64.abs(x) < std.f64.abs(other * F32_EPS)
+}
+priv fn approx_zero_or_more(x: f64) -> bool { x > -F64_EPS }
+priv fn approx_one_or_less(x: f64) -> bool { x < 1.0f64 + F64_EPS }
+priv fn between64(x: f64, a: f64, b: f64) -> bool { (a - x) * (b - x) <= 0.0f64 }
+priv fn clamp64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn halley_cbrt3d(d_in: f64) -> f64 {
+    let d: f64 = d_in
+    let bits: u64 = d.to_bits()
+    let b1: u64 = 715094163u64
+    let hi: u64 = (bits >> 32u64) / 3u64 + b1
+    let t: f64 = std.f64.from_bits(hi << 32u64)
+    let a1: f64 = cbrta_halleyd(t, d)
+    let a2: f64 = cbrta_halleyd(a1, d)
+    cbrta_halleyd(a2, d)
+}
+
+priv fn cbrta_halleyd(a: f64, r: f64) -> f64 {
+    let a3: f64 = a * a * a
+    a * (a3 + r + r) / (a3 + a3 + r)
+}
+
+priv fn cube_root(x: f64) -> f64 {
+    if approx_zero_cubed(x) { return 0.0f64 }
+    let res: f64 = halley_cbrt3d(std.f64.abs(x))
+    if x < 0.0f64 { -res } else { res }
+}
+
+priv fn quad_handle_zero(b: f64, c: f64, mut s: [f64; 3]) -> u64 {
+    if approx_zero64(b) {
+        s[0] = 0.0f64
+        if c == 0.0f64 { 1u64 } else { 0u64 }
+    } else {
+        s[0] = -c / b
+        1u64
+    }
+}
+
+priv fn quad_roots_real(a: f64, b: f64, c: f64, mut s: [f64; 3]) -> u64 {
+    if a == 0.0f64 { return quad_handle_zero(b, c, mut s) }
+    let p: f64 = b / (2.0f64 * a)
+    let q: f64 = c / a
+    if approx_zero64(a) && (std.f64.abs(p) > FLT_EPSILON_INVERSE || std.f64.abs(q) > FLT_EPSILON_INVERSE) {
+        return quad_handle_zero(b, c, mut s)
+    }
+    let p2: f64 = p * p
+    if !almost_equal_ulps_f64(p2, q) && p2 < q { return 0u64 }
+    let sqrt_d: f64 = 0.0f64
+    if p2 > q { sqrt_d = std.f64.sqrt(p2 - q) }
+    s[0] = sqrt_d - p
+    s[1] = -sqrt_d - p
+    if almost_equal_ulps_f64(s[0], s[1]) { 1u64 } else { 2u64 }
+}
+
+priv fn quad_push_valid_ts(s: [f64; 3], real_roots: u64, mut t: [f64; 3]) -> u64 {
+    let found: u64 = 0u64
+    let index: u64 = 0u64
+    while index < real_roots {
+        let tv: f64 = s[index]
+        if approx_zero_or_more(tv) && approx_one_or_less(tv) {
+            tv = clamp64(tv, 0.0f64, 1.0f64)
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < found {
+                if std.f64.abs(t[j] - tv) < F64_EPS { dup = true }
+                j += 1u64
+            }
+            if !dup {
+                t[found] = tv
+                found += 1u64
+            }
+        }
+        index += 1u64
+    }
+    found
+}
+
+priv fn quad_roots_valid_t(a: f64, b: f64, c: f64, mut t: [f64; 3]) -> u64 {
+    let s: [f64; 3] = [0.0f64; 3]
+    let n: u64 = quad_roots_real(a, b, c, mut s)
+    quad_push_valid_ts(s, n, mut t)
+}
+
+priv fn cubic_roots_real(a: f64, b: f64, c: f64, d: f64, mut s: [f64; 3]) -> u64 {
+    if approx_zero64(a) && approx_zero_when_compared_to(a, b) && approx_zero_when_compared_to(a, c) && approx_zero_when_compared_to(a, d) {
+        return quad_roots_real(b, c, d, mut s)
+    }
+    if approx_zero_when_compared_to(d, a) && approx_zero_when_compared_to(d, b) && approx_zero_when_compared_to(d, c) {
+        let num: u64 = quad_roots_real(a, b, c, mut s)
+        let i: u64 = 0u64
+        while i < num {
+            if approx_zero64(s[i]) { return num }
+            i += 1u64
+        }
+        s[num] = 0.0f64
+        return num + 1u64
+    }
+    if approx_zero64(a + b + c + d) {
+        let num: u64 = quad_roots_real(a, a + b, -d, mut s)
+        let i: u64 = 0u64
+        while i < num {
+            if almost_equal_ulps_f64(s[i], 1.0f64) { return num }
+            i += 1u64
+        }
+        s[num] = 1.0f64
+        return num + 1u64
+    }
+    let inv_a: f64 = 1.0f64 / a
+    let aa: f64 = b * inv_a
+    let bb: f64 = c * inv_a
+    let cc: f64 = d * inv_a
+    let a2: f64 = aa * aa
+    let q: f64 = (a2 - bb * 3.0f64) / 9.0f64
+    let r: f64 = (2.0f64 * a2 * aa - 9.0f64 * aa * bb + 27.0f64 * cc) / 54.0f64
+    let r2: f64 = r * r
+    let q3: f64 = q * q * q
+    let r2mq3: f64 = r2 - q3
+    let adiv3: f64 = aa / 3.0f64
+    let offset: u64 = 0u64
+    if r2mq3 < 0.0f64 {
+        let theta: f64 = cr_acos(clamp64(r / std.f64.sqrt(q3), -1.0f64, 1.0f64))
+        let neg2: f64 = -2.0f64 * std.f64.sqrt(q)
+        let rr0: f64 = neg2 * cr_cos(theta / 3.0f64) - adiv3
+        s[offset] = rr0
+        offset += 1u64
+        let rr1: f64 = neg2 * cr_cos((theta + 2.0f64 * 3.141592653589793f64) / 3.0f64) - adiv3
+        if !almost_equal_ulps_f64(s[0], rr1) {
+            s[offset] = rr1
+            offset += 1u64
+        }
+        let rr2: f64 = neg2 * cr_cos((theta - 2.0f64 * 3.141592653589793f64) / 3.0f64) - adiv3
+        if !almost_equal_ulps_f64(s[0], rr2) && (offset == 1u64 || !almost_equal_ulps_f64(s[1], rr2)) {
+            s[offset] = rr2
+            offset += 1u64
+        }
+    } else {
+        let sqrt_r: f64 = std.f64.sqrt(if r2mq3 > 0.0f64 { r2mq3 } else { 0.0f64 })
+        let a3: f64 = std.f64.abs(r) + sqrt_r
+        a3 = cube_root(a3)
+        if r > 0.0f64 { a3 = -a3 }
+        if a3 != 0.0f64 { a3 += q / a3 }
+        let r2r: f64 = a3 - adiv3
+        s[offset] = r2r
+        offset += 1u64
+        if almost_equal_ulps_f64(r2r, q3) {
+            r2r = -a3 / 2.0f64 - adiv3
+            if !almost_equal_ulps_f64(s[0], r2r) {
+                s[offset] = r2r
+                offset += 1u64
+            }
+        }
+    }
+    offset
+}
+
+priv fn cubic_roots_valid_t(a: f64, b: f64, c: f64, d: f64, mut t: [f64; 3]) -> u64 {
+    let s: [f64; 3] = [0.0f64; 3]
+    let real: u64 = cubic_roots_real(a, b, c, d, mut s)
+    let found: u64 = quad_push_valid_ts(s, real, mut t)
+    let index: u64 = 0u64
+    while index < real {
+        let tv: f64 = s[index]
+        if !approx_one_or_less(tv) && between64(tv, 1.0f64, 1.00005f64) {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < found {
+                if std.f64.abs(t[j] - 1.0f64) < F64_EPS { dup = true }
+                j += 1u64
+            }
+            if !dup {
+                t[found] = 1.0f64
+                found += 1u64
+            }
+        } else if !approx_zero_or_more(tv) && between64(tv, -0.00005f64, 0.0f64) {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < found {
+                if std.f64.abs(t[j]) < F64_EPS { dup = true }
+                j += 1u64
+            }
+            if !dup {
+                t[found] = 0.0f64
+                found += 1u64
+            }
+        }
+        index += 1u64
+    }
+    found
+}
+
+priv fn point_at_t64(src: Cubic64, t: f64) -> P64 {
+    if t == 0.0f64 { return src.p0 }
+    if t == 1.0f64 { return src.p3 }
+    let one: f64 = 1.0f64 - t
+    let one2: f64 = one * one
+    let a: f64 = one2 * one
+    let b: f64 = 3.0f64 * one2 * t
+    let t2: f64 = t * t
+    let c: f64 = 3.0f64 * one * t2
+    let d: f64 = t2 * t
+    P64 {
+        x: a * src.p0.x + b * src.p1.x + c * src.p2.x + d * src.p3.x,
+        y: a * src.p0.y + b * src.p1.y + c * src.p2.y + d * src.p3.y,
+    }
+}
+
+priv fn cubic_coeff_axis(v0: f64, v1: f64, v2: f64, v3: f64) -> (f64, f64, f64, f64) {
+    let a: f64 = v3
+    let b: f64 = v2 * 3.0f64
+    let c: f64 = v1 * 3.0f64
+    let d: f64 = v0
+    a -= d - c + b
+    b += 3.0f64 * d - 2.0f64 * c
+    c -= 3.0f64 * d
+    (a, b, c, d)
+}
+
+priv fn chop_at_f64(src: Cubic64, t: f64) -> [Pt; 7] {
+    let out: [Pt; 7] = [pt(0.0f32, 0.0f32); 7]
+    if t == 0.5f64 {
+        out[0] = p64_to_pt(src.p0)
+        out[1] = p64_to_pt(pt64((src.p0.x + src.p1.x) / 2.0f64, (src.p0.y + src.p1.y) / 2.0f64))
+        out[2] = p64_to_pt(pt64((src.p0.x + 2.0f64 * src.p1.x + src.p2.x) / 4.0f64, (src.p0.y + 2.0f64 * src.p1.y + src.p2.y) / 4.0f64))
+        out[3] = p64_to_pt(pt64((src.p0.x + 3.0f64 * (src.p1.x + src.p2.x) + src.p3.x) / 8.0f64, (src.p0.y + 3.0f64 * (src.p1.y + src.p2.y) + src.p3.y) / 8.0f64))
+        out[4] = p64_to_pt(pt64((src.p1.x + 2.0f64 * src.p2.x + src.p3.x) / 4.0f64, (src.p1.y + 2.0f64 * src.p2.y + src.p3.y) / 4.0f64))
+        out[5] = p64_to_pt(pt64((src.p2.x + src.p3.x) / 2.0f64, (src.p2.y + src.p3.y) / 2.0f64))
+        out[6] = p64_to_pt(src.p3)
+        return out
+    }
+    let p01: P64 = lerp64(src.p0, src.p1, t)
+    let p12: P64 = lerp64(src.p1, src.p2, t)
+    let p23: P64 = lerp64(src.p2, src.p3, t)
+    let p012: P64 = lerp64(p01, p12, t)
+    let p123: P64 = lerp64(p12, p23, t)
+    let p0123: P64 = lerp64(p012, p123, t)
+    out[0] = p64_to_pt(src.p0)
+    out[1] = p64_to_pt(p01)
+    out[2] = p64_to_pt(p012)
+    out[3] = p64_to_pt(p0123)
+    out[4] = p64_to_pt(p123)
+    out[5] = p64_to_pt(p23)
+    out[6] = p64_to_pt(src.p3)
+    out
+}
+
+priv fn pt64(x: f64, y: f64) -> P64 { P64 { x, y } }
+priv fn lerp64(a: P64, b: P64, t: f64) -> P64 { pt64(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+priv fn p64_to_pt(p: P64) -> Pt { pt(p.x.to_f32(), p.y.to_f32()) }
+
+// Returns the 7 f32 points of a monotonic cubic chopped at coordinate = target.
+priv fn chop_mono_cubic_at(src: Cubic, use_x: bool, target: f32) -> [Pt; 7] {
+    let c0: P64 = pt64(src.p0.x.to_f64(), src.p0.y.to_f64())
+    let c1: P64 = pt64(src.p1.x.to_f64(), src.p1.y.to_f64())
+    let c2: P64 = pt64(src.p2.x.to_f64(), src.p2.y.to_f64())
+    let c3: P64 = pt64(src.p3.x.to_f64(), src.p3.y.to_f64())
+    let src64: Cubic64 = Cubic64 { p0: c0, p1: c1, p2: c2, p3: c3 }
+    let roots: [f64; 3] = [0.0f64; 3]
+    let count: u64 = line_cubic_intersect(src64, use_x, target.to_f64(), mut roots)
+    if count > 0u64 {
+        return chop_at_f64(src64, roots[0])
+    }
+    // fallback: mono_cubic_closest_t in f32 + chop_cubic_at2
+    let t: f32 = mono_cubic_closest_t(src, use_x, target)
+    chop_cubic_at2(src, t)
+}
+
+// tiny-skia path64::line_cubic_intersections vertical/horizontal intersect.
+priv fn line_cubic_intersect(src: Cubic64, vertical: bool, intercept: f64, mut roots: [f64; 3]) -> u64 {
+    let v0: f64 = if vertical { src.p0.x } else { src.p0.y }
+    let v1: f64 = if vertical { src.p1.x } else { src.p1.y }
+    let v2: f64 = if vertical { src.p2.x } else { src.p2.y }
+    let v3: f64 = if vertical { src.p3.x } else { src.p3.y }
+    let co: (f64, f64, f64, f64) = cubic_coeff_axis(v0, v1, v2, v3)
+    let count0: u64 = cubic_roots_valid_t(co.0, co.1, co.2, co.3 - intercept, mut roots)
+    let count: u64 = count0
+    let index: u64 = 0u64
+    while index < count {
+        let calc_pt: P64 = point_at_t64(src, roots[index])
+        let coord: f64 = if vertical { calc_pt.x } else { calc_pt.y }
+        if !(std.f64.abs(coord - intercept) < F64_EPS) {
+            count = search_roots_intersect(src, vertical, intercept, mut roots)
+            break
+        }
+        index += 1u64
+    }
+    count
+}
+
+priv fn axis_coord64(p: P64, vertical: bool) -> f64 {
+    if vertical { p.x } else { p.y }
+}
+
+priv fn approx_equal_half64(a: f64, b: f64) -> bool {
+    // Scalar64::approximately_zero_half is `self < FLT_EPSILON_HALF` (no abs).
+    a - b < FLT_EPSILON_HALF
+}
+
+priv fn search_roots_intersect(src: Cubic64, vertical: bool, intercept: f64, mut roots: [f64; 3]) -> u64 {
+    let extreme_ts: [f64; 8] = [0.0f64; 8]
+    // find_extrema on the axis coordinate slice
+    let a: f64 = if vertical { src.p0.x } else { src.p0.y }
+    let b: f64 = if vertical { src.p1.x } else { src.p1.y }
+    let c: f64 = if vertical { src.p2.x } else { src.p2.y }
+    let d: f64 = if vertical { src.p3.x } else { src.p3.y }
+    let a2: f64 = d - a + 3.0f64 * (b - c)
+    let b2: f64 = 2.0f64 * (a - b - b + c)
+    let c2: f64 = b - a
+    let ext_tmp: [f64; 3] = [0.0f64; 3]
+    let mut_extrema: u64 = quad_roots_valid_t(a2, b2, c2, mut ext_tmp)
+    let extrema: u64 = mut_extrema
+    let ek: u64 = 0u64
+    while ek < extrema {
+        extreme_ts[ek] = ext_tmp[ek]
+        ek += 1u64
+    }
+    // find_inflections into extreme_ts[extrema..]
+    let ax: f64 = src.p1.x - src.p0.x
+    let ay: f64 = src.p1.y - src.p0.y
+    let bx: f64 = src.p2.x - 2.0f64 * src.p1.x + src.p0.x
+    let by: f64 = src.p2.y - 2.0f64 * src.p1.y + src.p0.y
+    let cx: f64 = src.p3.x + 3.0f64 * (src.p1.x - src.p2.x) - src.p0.x
+    let cy: f64 = src.p3.y + 3.0f64 * (src.p1.y - src.p2.y) - src.p0.y
+    let infl_ts: [f64; 3] = [0.0f64; 3]
+    let infl: u64 = quad_roots_valid_t(bx * cy - by * cx, ax * cy - ay * cx, ax * by - ay * bx, mut infl_ts)
+    let k: u64 = 0u64
+    while k < infl {
+        extreme_ts[extrema + k] = infl_ts[k]
+        k += 1u64
+    }
+    extrema += infl
+    extreme_ts[extrema] = 0.0f64
+    extrema += 1u64
+    extreme_ts[extrema] = 1.0f64
+    extrema += 1u64
+    // insertion sort ascending (cmp_f64 treats NaN equal to everything)
+    let si: u64 = 1u64
+    while si < extrema {
+        let v: f64 = extreme_ts[si]
+        let sj: u64 = si
+        while sj > 0u64 {
+            let prev: f64 = extreme_ts[sj - 1u64]
+            if v < prev {
+                extreme_ts[sj] = prev
+                sj -= 1u64
+            } else {
+                break
+            }
+        }
+        extreme_ts[sj] = v
+        si += 1u64
+    }
+    let valid_count: u64 = 0u64
+    let index: u64 = 0u64
+    while index < extrema {
+        let min_t: f64 = extreme_ts[index]
+        index += 1u64
+        let max_t: f64 = extreme_ts[index]
+        if min_t == max_t { continue }
+        let new_t: f64 = binary_search_intersect(src, min_t, max_t, intercept, vertical)
+        if new_t >= 0.0f64 {
+            if valid_count >= 3u64 { return 0u64 }
+            roots[valid_count] = new_t
+            valid_count += 1u64
+        }
+    }
+    valid_count
+}
+
+priv fn binary_search_intersect(src: Cubic64, min_t: f64, max_t: f64, intercept: f64, vertical: bool) -> f64 {
+    let t: f64 = (min_t + max_t) / 2.0f64
+    let step: f64 = (t - min_t) / 2.0f64
+    let cubic_at_t: P64 = point_at_t64(src, t)
+    let calc_pos: f64 = axis_coord64(cubic_at_t, vertical)
+    let calc_dist: f64 = calc_pos - intercept
+    let live: bool = true
+    while live {
+        let prior_t: f64 = if min_t > t - step { min_t } else { t - step }
+        let less_pt: P64 = point_at_t64(src, prior_t)
+        if approx_equal_half64(less_pt.x, cubic_at_t.x) && approx_equal_half64(less_pt.y, cubic_at_t.y) {
+            return -1.0f64
+        }
+        let less_dist: f64 = axis_coord64(less_pt, vertical) - intercept
+        let last_step: f64 = step
+        step /= 2.0f64
+        let ok: bool = if calc_dist > 0.0f64 { calc_dist > less_dist } else { calc_dist < less_dist }
+        if ok {
+            t = prior_t
+        } else {
+            let next_t: f64 = t + last_step
+            if next_t > max_t { return -1.0f64 }
+            let more_pt: P64 = point_at_t64(src, next_t)
+            if approx_equal_half64(more_pt.x, cubic_at_t.x) && approx_equal_half64(more_pt.y, cubic_at_t.y) {
+                return -1.0f64
+            }
+            let more_dist: f64 = axis_coord64(more_pt, vertical) - intercept
+            let ok2: bool = if calc_dist > 0.0f64 { calc_dist <= more_dist } else { calc_dist >= more_dist }
+            if ok2 { continue }
+            t = next_t
+        }
+        let test_at_t: P64 = point_at_t64(src, t)
+        cubic_at_t = test_at_t
+        calc_pos = axis_coord64(cubic_at_t, vertical)
+        calc_dist = calc_pos - intercept
+        if std.f64.abs(calc_pos - intercept) < F64_EPS { break }
+    }
+    t
+}
+
+priv fn mono_cubic_closest_t(src: Cubic, use_x: bool, target_in: f32) -> f32 {
+    let s0: f32 = if use_x { src.p0.x } else { src.p0.y }
+    let s1: f32 = if use_x { src.p1.x } else { src.p1.y }
+    let s2: f32 = if use_x { src.p2.x } else { src.p2.y }
+    let s3: f32 = if use_x { src.p3.x } else { src.p3.y }
+    let target: f32 = target_in - s0
+    let d: f32 = s0
+    let a: f32 = s3 + 3.0f32 * (s1 - s2) - d
+    let b: f32 = 3.0f32 * (s2 - s1 - s1 + d)
+    let c: f32 = 3.0f32 * (s1 - d)
+    let t: f32 = 0.5f32
+    let best_t: f32 = t
+    let step: f32 = 0.25f32
+    let closest: f32 = 3.402823466e38f32
+    let live: bool = true
+    while live {
+        let loc: f32 = ((a * t + b) * t + c) * t
+        let dist: f32 = abs_f32(loc - target)
+        if closest > dist {
+            closest = dist
+            best_t = t
+        }
+        let last_t: f32 = t
+        if loc < target {
+            t += step
+        } else {
+            t -= step
+        }
+        step *= 0.5f32
+        if !(closest > 0.25f32 && last_t != t) { break }
+    }
+    best_t
+}
+
+// ---------------------------------------------------------------------------
+// Clipping quadratic and cubic paths with tiny-skia EdgeClipper.
+
+priv fn sort_inc_y_quad(src: Quad) -> (Quad, bool) {
+    if src.p0.y > src.p2.y {
+        (Quad { p0: src.p2, p1: src.p1, p2: src.p0 }, true)
+    } else {
+        (src, false)
+    }
+}
+
+priv fn sort_inc_y_cubic(src: Cubic) -> (Cubic, bool) {
+    if src.p0.y > src.p3.y {
+        (Cubic { p0: src.p3, p1: src.p2, p2: src.p1, p3: src.p0 }, true)
+    } else {
+        (src, false)
+    }
+}
+
+priv fn push_vline_clip(mut edges: Vec<Edge>, x: f32, y0: f32, y1: f32, reverse: bool) {
+    let p0: Pt = pt(x, y0)
+    let p1: Pt = pt(x, y1)
+    if reverse {
+        p0 = pt(x, y1)
+        p1 = pt(x, y0)
+    } else {
+        p0 = pt(x, y0)
+        p1 = pt(x, y1)
+    }
+    match line_edge(p0, p1, 2i32) {
+        .Some(e) => edges.push(e),
+        .None => {},
+    }
+}
+
+priv fn push_cubic_clip(mut edges: Vec<Edge>, c: Cubic, reverse: bool) {
+    if reverse {
+        cubic_edges(Cubic { p0: c.p3, p1: c.p2, p2: c.p1, p3: c.p0 }, mut edges)
+    } else {
+        cubic_edges(c, mut edges)
+    }
+}
+
+priv fn push_quad_clip(mut edges: Vec<Edge>, q: Quad, reverse: bool) {
+    if reverse {
+        quad_edges(Quad { p0: q.p2, p1: q.p1, p2: q.p0 }, mut edges)
+    } else {
+        quad_edges(q, mut edges)
+    }
+}
+
+priv fn chop_cubic_in_y(c: Clip, src: Cubic) -> Cubic {
+    let pts: Cubic = src
+    if pts.p0.y < c.top {
+        let tmp: [Pt; 7] = chop_mono_cubic_at(pts, false, c.top)
+        let use_tmp: [Pt; 7] = tmp
+        if tmp[3].y < c.top && tmp[4].y < c.top && tmp[5].y < c.top {
+            let piece: Cubic = Cubic { p0: tmp[3], p1: tmp[4], p2: tmp[5], p3: tmp[6] }
+            let t2: [Pt; 7] = chop_mono_cubic_at(piece, false, c.top)
+            let j: u64 = 0u64
+            while j < 7u64 { use_tmp[j] = t2[j]; j += 1u64 }
+        }
+        use_tmp[3].y = c.top
+        let m4: f32 = if use_tmp[4].y > c.top { use_tmp[4].y } else { c.top }
+        use_tmp[4].y = m4
+        pts.p0 = use_tmp[3]
+        pts.p1 = use_tmp[4]
+        pts.p2 = use_tmp[5]
+    }
+    if pts.p3.y > c.bottom {
+        let tmp: [Pt; 7] = chop_mono_cubic_at(pts, false, c.bottom)
+        tmp[3].y = c.bottom
+        let m2: f32 = if tmp[2].y < c.bottom { tmp[2].y } else { c.bottom }
+        tmp[2].y = m2
+        pts.p1 = tmp[1]
+        pts.p2 = tmp[2]
+        pts.p3 = tmp[3]
+    }
+    pts
+}
+
+priv fn clip_mono_cubic_append(src: Cubic, c: Clip, mut edges: Vec<Edge>) {
+    let sorted: (Cubic, bool) = sort_inc_y_cubic(src)
+    let pts: Cubic = sorted.0
+    let reverse_in: bool = sorted.1
+    if pts.p3.y <= c.top || pts.p0.y >= c.bottom { return }
+    let p: Cubic = chop_cubic_in_y(c, pts)
+    let reverse: bool = reverse_in
+    if p.p0.x > p.p3.x {
+        p = Cubic { p0: p.p3, p1: p.p2, p2: p.p1, p3: p.p0 }
+        reverse = !reverse
+    }
+    if p.p3.x <= c.left {
+        push_vline_clip(mut edges, c.left, p.p0.y, p.p3.y, reverse)
+        return
+    }
+    if p.p0.x >= c.right {
+        push_vline_clip(mut edges, c.right, p.p0.y, p.p3.y, reverse)
+        return
+    }
+    if p.p0.x < c.left {
+        let tmp: [Pt; 7] = chop_mono_cubic_at(p, true, c.left)
+        push_vline_clip(mut edges, c.left, tmp[0].y, tmp[3].y, reverse)
+        tmp[3].x = c.left
+        let m4: f32 = if tmp[4].x > c.left { tmp[4].x } else { c.left }
+        tmp[4].x = m4
+        p.p0 = tmp[3]
+        p.p1 = tmp[4]
+        p.p2 = tmp[5]
+    }
+    if p.p3.x > c.right {
+        let tmp: [Pt; 7] = chop_mono_cubic_at(p, true, c.right)
+        tmp[3].x = c.right
+        let m2: f32 = if tmp[2].x < c.right { tmp[2].x } else { c.right }
+        tmp[2].x = m2
+        push_cubic_clip(mut edges, Cubic { p0: tmp[0], p1: tmp[1], p2: tmp[2], p3: tmp[3] }, reverse)
+        push_vline_clip(mut edges, c.right, tmp[3].y, tmp[6].y, reverse)
+    } else {
+        push_cubic_clip(mut edges, p, reverse)
+    }
+}
+
+priv fn clip_cubic_append(p0: Pt, p1: Pt, p2: Pt, p3: Pt, c: Clip, mut edges: Vec<Edge>) {
+    let pts: Cubic = Cubic { p0, p1, p2, p3 }
+    let miny: f32 = std.f32.min(std.f32.min(p0.y, p1.y), std.f32.min(p2.y, p3.y))
+    let maxy: f32 = std.f32.max(std.f32.max(p0.y, p1.y), std.f32.max(p2.y, p3.y))
+    if !(maxy > c.top && miny < c.bottom) { return }
+    let yp: Cubics = chop_cubic_y_extrema(pts)
+    let i: u64 = 0u64
+    while i < yp.n {
+        let xp: Cubics = chop_cubic_x_extrema(yp.c[i])
+        let j: u64 = 0u64
+        while j < xp.n {
+            clip_mono_cubic_append(xp.c[j], c, mut edges)
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn chop_quad_in_y(c: Clip, src: Quad) -> Quad {
+    let pts: Quad = src
+    if pts.p0.y < c.top {
+        match chop_mono_quad_at(pts, false, c.top) {
+            .Some(tmp) => {
+                let t2: [Pt; 5] = tmp
+                t2[2].y = c.top
+                let m3: f32 = if t2[3].y > c.top { t2[3].y } else { c.top }
+                t2[3].y = m3
+                pts.p0 = t2[2]
+                pts.p1 = t2[3]
+            }
+            .None => {
+                if pts.p0.y < c.top { pts.p0.y = c.top }
+                if pts.p1.y < c.top { pts.p1.y = c.top }
+                if pts.p2.y < c.top { pts.p2.y = c.top }
+            },
+        }
+    }
+    if pts.p2.y > c.bottom {
+        match chop_mono_quad_at(pts, false, c.bottom) {
+            .Some(tmp) => {
+                let t2: [Pt; 5] = tmp
+                let m1: f32 = if t2[1].y < c.bottom { t2[1].y } else { c.bottom }
+                t2[1].y = m1
+                t2[2].y = c.bottom
+                pts.p1 = t2[1]
+                pts.p2 = t2[2]
+            }
+            .None => {
+                if pts.p0.y > c.bottom { pts.p0.y = c.bottom }
+                if pts.p1.y > c.bottom { pts.p1.y = c.bottom }
+                if pts.p2.y > c.bottom { pts.p2.y = c.bottom }
+            },
+        }
+    }
+    pts
+}
+
+priv fn clip_mono_quad_append(src: Quad, c: Clip, mut edges: Vec<Edge>) {
+    let sorted: (Quad, bool) = sort_inc_y_quad(src)
+    let pts: Quad = sorted.0
+    let reverse_in: bool = sorted.1
+    if pts.p2.y <= c.top || pts.p0.y >= c.bottom { return }
+    let p: Quad = chop_quad_in_y(c, pts)
+    let reverse: bool = reverse_in
+    if p.p0.x > p.p2.x {
+        p = Quad { p0: p.p2, p1: p.p1, p2: p.p0 }
+        reverse = !reverse
+    }
+    if p.p2.x <= c.left {
+        push_vline_clip(mut edges, c.left, p.p0.y, p.p2.y, reverse)
+        return
+    }
+    if p.p0.x >= c.right {
+        push_vline_clip(mut edges, c.right, p.p0.y, p.p2.y, reverse)
+        return
+    }
+    if p.p0.x < c.left {
+        match chop_mono_quad_at(p, true, c.left) {
+            .Some(tmp) => {
+                let t2: [Pt; 5] = tmp
+                push_vline_clip(mut edges, c.left, t2[0].y, t2[2].y, reverse)
+                t2[2].x = c.left
+                let m3: f32 = if t2[3].x > c.left { t2[3].x } else { c.left }
+                t2[3].x = m3
+                p.p0 = t2[2]
+                p.p1 = t2[3]
+            }
+            .None => {
+                push_vline_clip(mut edges, c.left, p.p0.y, p.p2.y, reverse)
+                return
+            },
+        }
+    }
+    if p.p2.x > c.right {
+        match chop_mono_quad_at(p, true, c.right) {
+            .Some(tmp) => {
+                let t2: [Pt; 5] = tmp
+                let m1: f32 = if t2[1].x < c.right { t2[1].x } else { c.right }
+                t2[1].x = m1
+                t2[2].x = c.right
+                push_quad_clip(mut edges, Quad { p0: t2[0], p1: t2[1], p2: t2[2] }, reverse)
+                push_vline_clip(mut edges, c.right, t2[2].y, t2[4].y, reverse)
+            }
+            .None => {
+                let m1: f32 = if p.p1.x < c.right { p.p1.x } else { c.right }
+                p.p1.x = m1
+                let m2: f32 = if p.p2.x < c.right { p.p2.x } else { c.right }
+                p.p2.x = m2
+                push_quad_clip(mut edges, p, reverse)
+            },
+        }
+    } else {
+        push_quad_clip(mut edges, p, reverse)
+    }
+}
+
+priv fn clip_quad_append(p0: Pt, p1: Pt, p2: Pt, c: Clip, mut edges: Vec<Edge>) {
+    let pts: Quad = Quad { p0, p1, p2 }
+    let miny: f32 = std.f32.min(p0.y, std.f32.min(p1.y, p2.y))
+    let maxy: f32 = std.f32.max(p0.y, std.f32.max(p1.y, p2.y))
+    if maxy <= c.top || miny >= c.bottom { return }
+    let yp: Quads = chop_quad_y_extrema(pts)
+    let i: u64 = 0u64
+    while i < yp.n {
+        let xp: Quads = chop_quad_x_extrema(yp.q[i])
+        let j: u64 = 0u64
+        while j < xp.n {
+            clip_mono_quad_append(xp.q[j], c, mut edges)
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+

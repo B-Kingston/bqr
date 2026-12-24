@@ -1,0 +1,247 @@
+namespace bqr.image
+
+// Curve extrema chopping and monotonic chopping, ported from tiny-skia-path 0.11.4.
+
+@derive(Copy)
+priv struct F32Roots {
+    v: [f32; 3]
+    n: u64
+}
+
+priv struct Cubics {
+    c: [Cubic; 3]
+    n: u64
+}
+
+@derive(Copy)
+priv struct Quads {
+    q: [Quad; 2]
+    n: u64
+}
+
+priv fn is_not_monotonic(a: f32, b: f32, c: f32) -> bool {
+    let ab: f32 = a - b
+    let bc: f32 = b - c
+    if ab < 0.0f32 { bc = -bc }
+    ab == 0.0f32 || bc < 0.0f32
+}
+
+priv fn valid_unit_divide(numer_in: f32, denom_in: f32) -> Option<f32> {
+    let numer: f32 = numer_in
+    let denom: f32 = denom_in
+    if numer < 0.0f32 {
+        numer = -numer
+        denom = -denom
+    }
+    if denom == 0.0f32 || numer == 0.0f32 || numer >= denom { return .None }
+    let r: f32 = numer / denom
+    if r > 0.0f32 && r < 1.0f32 { .Some(r) } else { .None }
+}
+
+priv fn find_unit_quad_roots(a: f32, b: f32, c: f32) -> F32Roots {
+    let out: F32Roots = F32Roots { v: [0.0f32; 3], n: 0u64 }
+    if a == 0.0f32 {
+        match valid_unit_divide(-c, b) {
+            .Some(r) => {
+                out.v[0] = r
+                out.n = 1u64
+            }
+            .None => {},
+        }
+        return out
+    }
+    let bf: f64 = b.to_f64()
+    let af: f64 = a.to_f64()
+    let cf: f64 = c.to_f64()
+    let dr: f64 = bf * bf - 4.0f64 * af * cf
+    if dr < 0.0f64 { return out }
+    let dr2: f64 = std.f64.sqrt(dr)
+    let r: f32 = dr2.to_f32()
+    if !std.f32.is_finite(r) { return out }
+    let q: f32 = if b < 0.0f32 { -(b - r) / 2.0f32 } else { -(b + r) / 2.0f32 }
+    match valid_unit_divide(q, a) {
+        .Some(x) => {
+            out.v[out.n] = x
+            out.n += 1u64
+        }
+        .None => {},
+    }
+    match valid_unit_divide(c, q) {
+        .Some(x) => {
+            out.v[out.n] = x
+            out.n += 1u64
+        }
+        .None => {},
+    }
+    if out.n == 2u64 {
+        if out.v[0] > out.v[1] {
+            let t: f32 = out.v[0]
+            out.v[0] = out.v[1]
+            out.v[1] = t
+        } else if out.v[0] == out.v[1] {
+            out.n = 1u64
+        }
+    }
+    out
+}
+
+priv fn find_cubic_extrema(a: f32, b: f32, c: f32, d: f32) -> F32Roots {
+    let na: f32 = d - a + 3.0f32 * (b - c)
+    let nb: f32 = 2.0f32 * (a - b - b + c)
+    let nc: f32 = b - a
+    find_unit_quad_roots(na, nb, nc)
+}
+
+priv fn interp_pt(a: Pt, b: Pt, t: f32) -> Pt {
+    pt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+priv fn chop_cubic_at2(src: Cubic, t: f32) -> [Pt; 7] {
+    let p0: Pt = src.p0
+    let p1: Pt = src.p1
+    let p2: Pt = src.p2
+    let p3: Pt = src.p3
+    let ab: Pt = interp_pt(p0, p1, t)
+    let bc: Pt = interp_pt(p1, p2, t)
+    let cd: Pt = interp_pt(p2, p3, t)
+    let abc: Pt = interp_pt(ab, bc, t)
+    let bcd: Pt = interp_pt(bc, cd, t)
+    let abcd: Pt = interp_pt(abc, bcd, t)
+    [p0, ab, abc, abcd, bcd, cd, p3]
+}
+
+priv fn chop_cubic_at(src: Cubic, roots: F32Roots) -> Cubics {
+    let c0: Cubic = Cubic { p0: pt(0.0f32, 0.0f32), p1: pt(0.0f32, 0.0f32), p2: pt(0.0f32, 0.0f32), p3: pt(0.0f32, 0.0f32) }
+    let res: Cubics = Cubics { c: [c0, c0, c0], n: 1u64 }
+    if roots.n == 0u64 {
+        res.c[0] = src
+        return res
+    }
+    let pts: [Pt; 10] = [pt(0.0f32, 0.0f32); 10]
+    let d1: [Pt; 7] = chop_cubic_at2(src, roots.v[0])
+    let k: u64 = 0u64
+    while k < 7u64 {
+        pts[k] = d1[k]
+        k += 1u64
+    }
+    if roots.n == 1u64 {
+        res.c[0] = Cubic { p0: pts[0], p1: pts[1], p2: pts[2], p3: pts[3] }
+        res.c[1] = Cubic { p0: pts[3], p1: pts[4], p2: pts[5], p3: pts[6] }
+        res.n = 2u64
+        return res
+    }
+    let cur: Cubic = Cubic { p0: pts[3], p1: pts[4], p2: pts[5], p3: pts[6] }
+    match valid_unit_divide(roots.v[1] - roots.v[0], 1.0f32 - roots.v[0]) {
+        .Some(tt) => {
+            let d2: [Pt; 7] = chop_cubic_at2(cur, tt)
+            k = 0u64
+            while k < 7u64 {
+                pts[3u64 + k] = d2[k]
+                k += 1u64
+            }
+        }
+        .None => {
+            pts[7] = cur.p3
+            pts[8] = cur.p3
+            pts[9] = cur.p3
+        },
+    }
+    res.c[0] = Cubic { p0: pts[0], p1: pts[1], p2: pts[2], p3: pts[3] }
+    res.c[1] = Cubic { p0: pts[3], p1: pts[4], p2: pts[5], p3: pts[6] }
+    res.c[2] = Cubic { p0: pts[6], p1: pts[7], p2: pts[8], p3: pts[9] }
+    res.n = 3u64
+    res
+}
+
+priv fn chop_cubic_y_extrema(src: Cubic) -> Cubics {
+    let roots: F32Roots = find_cubic_extrema(src.p0.y, src.p1.y, src.p2.y, src.p3.y)
+    let res: Cubics = chop_cubic_at(src, roots)
+    if roots.n >= 1u64 && res.n >= 2u64 {
+        let jy: f32 = res.c[1].p0.y
+        res.c[0].p2.y = jy
+        res.c[1].p1.y = jy
+        if roots.n == 2u64 && res.n >= 3u64 {
+            let jy2: f32 = res.c[2].p0.y
+            res.c[1].p2.y = jy2
+            res.c[2].p1.y = jy2
+        }
+    }
+    res
+}
+
+priv fn chop_cubic_x_extrema(src: Cubic) -> Cubics {
+    let roots: F32Roots = find_cubic_extrema(src.p0.x, src.p1.x, src.p2.x, src.p3.x)
+    let res: Cubics = chop_cubic_at(src, roots)
+    if roots.n >= 1u64 && res.n >= 2u64 {
+        let jx: f32 = res.c[1].p0.x
+        res.c[0].p2.x = jx
+        res.c[1].p1.x = jx
+        if roots.n == 2u64 && res.n >= 3u64 {
+            let jx2: f32 = res.c[2].p0.x
+            res.c[1].p2.x = jx2
+            res.c[2].p1.x = jx2
+        }
+    }
+    res
+}
+
+priv fn chop_quad_at(src: Quad, t: f32) -> [Pt; 5] {
+    let p0: Pt = src.p0
+    let p1: Pt = src.p1
+    let p2: Pt = src.p2
+    let p01: Pt = interp_pt(p0, p1, t)
+    let p12: Pt = interp_pt(p1, p2, t)
+    let p012: Pt = interp_pt(p01, p12, t)
+    [p0, p01, p012, p12, p2]
+}
+
+priv fn chop_quad_extrema_generic(src: Quad, use_x: bool) -> Quads {
+    let a: f32 = if use_x { src.p0.x } else { src.p0.y }
+    let b: f32 = if use_x { src.p1.x } else { src.p1.y }
+    let c: f32 = if use_x { src.p2.x } else { src.p2.y }
+    let q0: Quad = Quad { p0: pt(0.0f32, 0.0f32), p1: pt(0.0f32, 0.0f32), p2: pt(0.0f32, 0.0f32) }
+    let res: Quads = Quads { q: [q0, q0], n: 1u64 }
+    if is_not_monotonic(a, b, c) {
+        match valid_unit_divide(a - b, a - b - b + c) {
+            .Some(t) => {
+                let pts: [Pt; 5] = chop_quad_at(src, t)
+                let j: Pt = pts[2]
+                let p01: Pt = if use_x { pt(j.x, pts[1].y) } else { pt(pts[1].x, j.y) }
+                let p12: Pt = if use_x { pt(j.x, pts[3].y) } else { pt(pts[3].x, j.y) }
+                res.q[0] = Quad { p0: pts[0], p1: p01, p2: pts[2] }
+                res.q[1] = Quad { p0: pts[2], p1: p12, p2: pts[4] }
+                res.n = 2u64
+                return res
+            }
+            .None => {},
+        }
+        let b2: f32 = if abs_f32(a - b) < abs_f32(b - c) { a } else { c }
+        if use_x {
+            res.q[0] = Quad { p0: pt(a, src.p0.y), p1: pt(b2, src.p1.y), p2: pt(c, src.p2.y) }
+        } else {
+            res.q[0] = Quad { p0: pt(src.p0.x, a), p1: pt(src.p1.x, b2), p2: pt(src.p2.x, c) }
+        }
+        return res
+    }
+    res.q[0] = src
+    res
+}
+
+priv fn chop_quad_y_extrema(src: Quad) -> Quads { chop_quad_extrema_generic(src, false) }
+priv fn chop_quad_x_extrema(src: Quad) -> Quads { chop_quad_extrema_generic(src, true) }
+
+priv fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { -x } else { x } }
+
+// Solves F(t) = target on a monotonic quadratic coordinate, like tiny-skia edge_clipper.
+priv fn chop_mono_quad_at(src: Quad, use_x: bool, target: f32) -> Option<[Pt; 5]> {
+    let c0: f32 = if use_x { src.p0.x } else { src.p0.y }
+    let c1: f32 = if use_x { src.p1.x } else { src.p1.y }
+    let c2: f32 = if use_x { src.p2.x } else { src.p2.y }
+    let a: f32 = c0 - c1 - c1 + c2
+    let b: f32 = 2.0f32 * (c1 - c0)
+    let c: f32 = c0 - target
+    let roots: F32Roots = find_unit_quad_roots(a, b, c)
+    if roots.n == 0u64 { return .None }
+    .Some(chop_quad_at(src, roots.v[0]))
+}
+

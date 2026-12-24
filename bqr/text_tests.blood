@@ -1,0 +1,419 @@
+namespace bqr
+
+// Tests for text.blood and code.blood text accessors.
+
+priv fn text_test_make(size: u64, version: Version, seed: u64) -> QrCode {
+    let bits = Bits { words: [0u64; 531] }
+    let q = QrCode { bits, size, version, ecl: .Q, mask: .Checkerboard, mode: .Byte }
+    let state = seed
+    for y in 0..size {
+        for x in 0..size {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            if (state & 1) != 0 {
+                q.set(y, x, true)
+            }
+        }
+    }
+    q
+}
+
+priv fn text_test_from_rows(rows: str, version: Version) -> QrCode {
+    let lines = rows.lines()
+    let size = lines.len()
+    let bits = Bits { words: [0u64; 531] }
+    let q = QrCode { bits, size, version, ecl: .Q, mask: .Checkerboard, mode: .Byte }
+    for y in 0..size {
+        let line = lines[y]
+        for x in 0..size {
+            if line.byte(x) == '#' {
+                q.set(y, x, true)
+            }
+        }
+    }
+    q
+}
+
+priv fn text_test_slow_pair(mut out: std.bytes.Bytes, top: bool, bottom: bool) {
+    if top && bottom {
+        out.push_str(" ")
+    } else if top {
+        out.push_str("▄")
+    } else if bottom {
+        out.push_str("▀")
+    } else {
+        out.push_str("█")
+    }
+}
+
+priv fn text_test_slow_text(q: QrCode) -> str {
+    let s = q.size
+    let out = std.bytes.Bytes.new()
+    out.push_str("▄")
+    for _ in 0..s {
+        out.push_str("▄")
+    }
+    out.push_str("▄\n")
+    let y: u64 = 0
+    while y + 1 < s {
+        out.push_str("█")
+        for x in 0..s {
+            text_test_slow_pair(mut out, q.is_dark(y, x), q.is_dark(y + 1, x))
+        }
+        out.push_str("█\n")
+        y += 2
+    }
+    out.push_str("█")
+    for x in 0..s {
+        if q.is_dark(s - 1, x) {
+            out.push_str("▄")
+        } else {
+            out.push_str("█")
+        }
+    }
+    out.push_str("█")
+    out.into_str() ?? ""
+}
+
+priv fn text_test_slow_ascii(q: QrCode) -> str {
+    let s = q.size
+    let out = std.bytes.Bytes.new()
+    for _ in 0..s + 2 {
+        out.push_str("##")
+    }
+    out.push_str("\n")
+    for y in 0..s {
+        out.push_str("##")
+        for x in 0..s {
+            if q.is_dark(y, x) {
+                out.push_str("  ")
+            } else {
+                out.push_str("##")
+            }
+        }
+        out.push_str("##\n")
+    }
+    for _ in 0..s + 2 {
+        out.push_str("##")
+    }
+    out.into_str() ?? ""
+}
+
+@budget(max_heap_allocs: 1)
+priv fn text_test_budget_text(q: QrCode) -> str {
+    q.to_text()
+}
+
+@budget(max_heap_allocs: 1)
+priv fn text_test_budget_ascii(q: QrCode) -> str {
+    q.to_ascii()
+}
+
+@budget(max_heap_allocs: 1)
+priv fn text_test_budget_modules(q: QrCode) -> Vec<u8> {
+    q.to_modules()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn text_test_budget_text_into(q: QrCode, mut out: std.bytes.Bytes) {
+    q.to_text_into(mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn text_test_budget_ascii_into(q: QrCode, mut out: std.bytes.Bytes) {
+    q.to_ascii_into(mut out)
+}
+
+@budget(max_heap_allocs: 1)
+priv fn text_test_budget_text_into_empty(q: QrCode) -> u64 {
+    let out = std.bytes.Bytes.new()
+    q.to_text_into(mut out)
+    out.len()
+}
+
+@budget(max_heap_allocs: 1)
+priv fn text_test_budget_ascii_into_empty(q: QrCode) -> u64 {
+    let out = std.bytes.Bytes.new()
+    q.to_ascii_into(mut out)
+    out.len()
+}
+
+priv fn text_test_expected_chunk(idx: u64, mut out: [u8; 12]) -> u64 {
+    let p: u64 = 0
+    let b: u64 = 0
+    while b < 4 {
+        let top = ((idx >> b) & 1) != 0
+        let bottom = ((idx >> (b + 4)) & 1) != 0
+        if top && bottom {
+            out[p] = ' '
+            p += 1
+        } else if top {
+            out[p] = 0xE2
+            out[p + 1] = 0x96
+            out[p + 2] = 0x84
+            p += 3
+        } else if bottom {
+            out[p] = 0xE2
+            out[p + 1] = 0x96
+            out[p + 2] = 0x80
+            p += 3
+        } else {
+            out[p] = 0xE2
+            out[p + 1] = 0x96
+            out[p + 2] = 0x88
+            p += 3
+        }
+        b += 1
+    }
+    p
+}
+
+priv const TEXT_TEST_HELLO_ROWS: str = r"#######.####..#######
+#.....#..#.##.#.....#
+#.###.#...#...#.###.#
+#.###.#...#.#.#.###.#
+#.###.#.##.##.#.###.#
+#.....#.#..#..#.....#
+#######.#.#.#.#######
+.........#..#........
+.#######.###...##...#
+..#......#.....#.####
+#..##.###.##.#..##..#
+######..#..#...##....
+##.##.#.#..###..#.#..
+........#######..#.##
+#######.##.##.##..#.#
+#.....#.###.###..#..#
+#.###.#.####...#..#..
+#.###.#.##..#..#..#..
+#.###.#.#.##.#..#.#..
+#.....#.#.#....##.#.#
+#######..###.#..#.#.."
+
+priv const TEXT_TEST_HELLO_TEXT: str = r"▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+█ ▄▄▄▄▄ █▄ ▄ ▀█ ▄▄▄▄▄ █
+█ █   █ ███ █▀█ █   █ █
+█ █▄▄▄█ █ ▄█ ▄█ █▄▄▄█ █
+█▄▄▄▄▄▄▄█▄▀▄█ █▄▄▄▄▄▄▄█
+██▄ ▄▄▄▄▄█ ▄▄███ ▄▀▀▀ █
+█ ▀▀  ▀▄▄ █▄ █▄█▀ ▄██▄█
+█▄▄█▄▄█▄█ ▀▀   ▀█▄▀▄▀▀█
+█ ▄▄▄▄▄ █  ▀▄ ▀ ▄█▀▄█ █
+█ █   █ █  ▄▄▀██ ██ ███
+█ █▄▄▄█ █ █ ▄█▄█▀ █ █▀█
+█▄▄▄▄▄▄▄██▄▄▄█▄██▄█▄███"
+
+priv const TEXT_TEST_HELLO_ASCII: str = r"##############################################
+##              ##        ####              ##
+##  ##########  ####  ##    ##  ##########  ##
+##  ##      ##  ######  ######  ##      ##  ##
+##  ##      ##  ######  ##  ##  ##      ##  ##
+##  ##      ##  ##    ##    ##  ##      ##  ##
+##  ##########  ##  ####  ####  ##########  ##
+##              ##  ##  ##  ##              ##
+####################  ####  ##################
+####              ##      ######    ######  ##
+######  ############  ##########  ##        ##
+##  ####    ##      ##    ##  ####    ####  ##
+##            ####  ####  ######    ##########
+##    ##    ##  ##  ####      ####  ##  ######
+##################              ####  ##    ##
+##              ##    ##    ##    ####  ##  ##
+##  ##########  ##      ##      ####  ####  ##
+##  ##      ##  ##        ######  ####  ######
+##  ##      ##  ##    ####  ####  ####  ######
+##  ##      ##  ##  ##    ##  ####  ##  ######
+##  ##########  ##  ##  ########    ##  ##  ##
+##              ####      ##  ####  ##  ######
+##############################################"
+
+priv const TEXT_TEST_ANNEX_ROWS: str = r"#######..#.##.#######
+#.....#..####.#.....#
+#.###.#.#.....#.###.#
+#.###.#.##....#.###.#
+#.###.#.#.###.#.###.#
+#.....#.#...#.#.....#
+#######.#.#.#.#######
+........#..##........
+#.#####..#..#.#####..
+...#.#.##.#.#..#.##..
+..#...##.#.#.#..#####
+....#....#.....####..
+...######..#.#..#....
+........#.#####..##..
+#######..##.#.##.....
+#.....#.#.#####...#.#
+#.###.#.#...#..#.##..
+#.###.#.##..#..#.....
+#.###.#.#.##.#..#.#..
+#.....#........##.##.
+#######.####.#..#.#.."
+
+priv const TEXT_TEST_ANNEX_TEXT: str = r"▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+█ ▄▄▄▄▄ ██ ▀  █ ▄▄▄▄▄ █
+█ █   █ █ ▀████ █   █ █
+█ █▄▄▄█ █ █▄▄ █ █▄▄▄█ █
+█▄▄▄▄▄▄▄█ █▄▀ █▄▄▄▄▄▄▄█
+█▄█▄ ▄ ▄▀▀▄▀█ █▄ ▄  ███
+███▄█▀█▄▄█ █▄█▄█▀   ▄▄█
+████▄▄▄▄▄ █▀ ▀ ▀█▄▀▀███
+█ ▄▄▄▄▄ █▀▄ ▀ ▀ ▄██▀█▀█
+█ █   █ █ ▀██ ██ █▄▄███
+█ █▄▄▄█ █▄█▄▄█▄█▀ █ ▀██
+█▄▄▄▄▄▄▄█▄▄▄▄█▄██▄█▄███"
+
+priv const TEXT_TEST_ANNEX_ASCII: str = r"##############################################
+##              ####  ##    ##              ##
+##  ##########  ####        ##  ##########  ##
+##  ##      ##  ##  ##########  ##      ##  ##
+##  ##      ##  ##    ########  ##      ##  ##
+##  ##      ##  ##  ##      ##  ##      ##  ##
+##  ##########  ##  ######  ##  ##########  ##
+##              ##  ##  ##  ##              ##
+##################  ####    ##################
+##  ##          ####  ####  ##          ######
+########  ##  ##    ##  ##  ####  ##    ######
+######  ######    ##  ##  ##  ####          ##
+##########  ########  ##########        ######
+########            ####  ##  ####  ##########
+##################  ##          ####    ######
+##              ####    ##  ##    ############
+##  ##########  ##  ##          ######  ##  ##
+##  ##      ##  ##  ######  ####  ##    ######
+##  ##      ##  ##    ####  ####  ############
+##  ##      ##  ##  ##    ##  ####  ##  ######
+##  ##########  ################    ##    ####
+##              ##        ##  ####  ##  ######
+##############################################"
+
+test "text output matches the slow reference for sizes 21 and 177" {
+    let q21 = text_test_make(21, .V01, 0x1234_5678_9abc_def1)
+    assert q21.to_text() == text_test_slow_text(q21)
+    assert q21.to_ascii() == text_test_slow_ascii(q21)
+    assert q21.to_ascii().len() == 1080
+    let q177 = text_test_make(177, .V40, 0xfedc_ba98_7654_3210)
+    assert q177.to_text() == text_test_slow_text(q177)
+    assert q177.to_ascii() == text_test_slow_ascii(q177)
+    assert q177.to_ascii().len() == 2 * (177 + 2) * (177 + 2) + 178
+}
+
+test "golden HELLO output matches fast_qr 0.15.0" {
+    let q = text_test_from_rows(TEXT_TEST_HELLO_ROWS, .V01)
+    assert q.size == 21
+    let text = q.to_text()
+    let ascii = q.to_ascii()
+    assert text == TEXT_TEST_HELLO_TEXT
+    assert ascii == TEXT_TEST_HELLO_ASCII
+    assert text.len() == 719
+    assert ascii.len() == 1080
+}
+
+test "golden Annex I output matches fast_qr 0.15.0" {
+    let q = text_test_from_rows(TEXT_TEST_ANNEX_ROWS, .V01)
+    assert q.size == 21
+    let text = q.to_text()
+    let ascii = q.to_ascii()
+    assert text == TEXT_TEST_ANNEX_TEXT
+    assert ascii == TEXT_TEST_ANNEX_ASCII
+    assert text.len() == 727
+    assert ascii.len() == 1080
+}
+
+test "text follows module edits" {
+    let q = text_test_make(21, .V01, 7)
+    let before = q.to_text()
+    q.toggle(10, 8)
+    let after = q.to_text()
+    assert before != after
+    assert after == text_test_slow_text(q)
+    q.set(10, 8, !q.is_dark(10, 8))
+    assert q.to_text() == before
+}
+
+test "text into appends to an existing buffer" {
+    let q = text_test_make(21, .V01, 11)
+    let out = std.bytes.Bytes.new()
+    out.push_str("PRE:")
+    q.to_text_into(mut out)
+    let want = std.bytes.Bytes.new()
+    want.push_str("PRE:")
+    want.push_str(text_test_slow_text(q))
+    assert std.bytes.eq(out.view_of(), want.view_of())
+    let aout = std.bytes.Bytes.new()
+    aout.push_str("A:")
+    q.to_ascii_into(mut aout)
+    let awant = std.bytes.Bytes.new()
+    awant.push_str("A:")
+    awant.push_str(text_test_slow_ascii(q))
+    assert std.bytes.eq(aout.view_of(), awant.view_of())
+}
+
+test "text allocates at most once and into reuses capacity" {
+    let q = text_test_make(21, .V01, 13)
+    let text = text_test_budget_text(q)
+    assert text == text_test_slow_text(q)
+    let ascii = text_test_budget_ascii(q)
+    assert ascii == text_test_slow_ascii(q)
+    let modules = text_test_budget_modules(q)
+    assert modules.len() == 441
+    let text_len = text_test_slow_text(q).len()
+    let out = std.bytes.Bytes.with_capacity(text_len)
+    text_test_budget_text_into(q, mut out)
+    assert out.len() == text_len
+    let ascii_len = text_test_slow_ascii(q).len()
+    let aout = std.bytes.Bytes.with_capacity(ascii_len)
+    text_test_budget_ascii_into(q, mut aout)
+    assert aout.len() == ascii_len
+    let q177 = text_test_make(177, .V40, 17)
+    let big_text = text_test_budget_text(q177)
+    assert big_text == text_test_slow_text(q177)
+    let big_ascii = text_test_budget_ascii(q177)
+    assert big_ascii == text_test_slow_ascii(q177)
+    let big_modules = text_test_budget_modules(q177)
+    assert big_modules.len() == 177 * 177
+}
+
+test "terminal lookup tables match the scalar derivation" {
+    let idx: u64 = 0
+    while idx < 256 {
+        let expected: [u8; 12] = [0u8; 12]
+        let len = text_test_expected_chunk(idx, mut expected)
+        assert TEXT_CHUNK_LEN[idx].to_u64() == len
+        let start = idx * 12
+        assert std.bytes.eq(TEXT_CHUNK_BYTES[start..start + len], expected[0..len])
+        let ascii_expected: [u8; 16] = [0u8; 16]
+        let j: u64 = 0
+        while j < 8 {
+            let off = j * 2
+            if ((idx >> j) & 1) != 0 {
+                ascii_expected[off] = ' '
+                ascii_expected[off + 1] = ' '
+            } else {
+                ascii_expected[off] = '#'
+                ascii_expected[off + 1] = '#'
+            }
+            j += 1
+        }
+        let astart = idx * 16
+        assert std.bytes.eq(ASCII_CHUNKS[astart..astart + 16], ascii_expected)
+        idx += 1
+    }
+}
+
+test "text and ascii into empty buffers grow once and exact" {
+    let q = text_test_make(21, .V01, 23)
+    let text_len = text_test_budget_text_into_empty(q)
+    assert text_len == text_test_slow_text(q).len()
+    let ascii_len = text_test_budget_ascii_into_empty(q)
+    assert ascii_len == text_test_slow_ascii(q).len()
+    let out = std.bytes.Bytes.new()
+    q.to_text_into(mut out)
+    assert out.len() == text_len && out.cap() == text_len
+    let aout = std.bytes.Bytes.new()
+    q.to_ascii_into(mut aout)
+    assert aout.len() == ascii_len && aout.cap() == ascii_len
+    let q177 = text_test_make(177, .V40, 29)
+    assert text_test_budget_text_into_empty(q177) == text_test_slow_text(q177).len()
+    assert text_test_budget_ascii_into_empty(q177) == text_test_slow_ascii(q177).len()
+}

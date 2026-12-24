@@ -1,0 +1,133 @@
+namespace bqr
+
+// Ported from qrcode-rs 2.3.0 (and its qrcode-core/src) tests (MIT OR Apache-2.0),
+// for cases true of any QR encoder and absent from fast_qr's tests.
+// Origin: qrcode-core 2.3.0 src/mode.rs and src/bits.rs,
+// qrcode-rs 2.3.0 src/lib.rs.
+
+// qrcode-core/src/mode.rs: numeric_mode_validates_ascii_digits
+test "numeric_mode_validates_ascii_digits" {
+    assert fits_mode(b"0123456789", .Numeric)
+    assert !fits_mode(b"12a", .Numeric)
+    assert best_mode(b"0123456789") == .Numeric
+}
+
+// qrcode-core/src/mode.rs: alphanumeric_mode_validates_qr_alphabet
+test "alphanumeric_mode_validates_qr_alphabet" {
+    assert fits_mode(b"HELLO WORLD-42", .Alphanumeric)
+    assert !fits_mode(b"hello", .Alphanumeric)
+    assert best_mode(b"HELLO WORLD-42") == .Alphanumeric
+}
+
+// qrcode-core/src/mode.rs: byte_mode_accepts_any_bytes
+test "byte_mode_accepts_any_bytes" {
+    let data: [u8; 3] = [0, 'a', 255]
+    assert fits_mode(data, .Byte)
+    assert best_mode(data) == .Byte
+}
+
+priv fn pq_qrs_write(mut out: [u8; 2304], mut bit_len: u64, value: u64, n: u64) {
+    let i: u64 = 0u64
+    while i < n {
+        let bit: u64 = (value >> (n - 1u64 - i)) & 1u64
+        if bit != 0u64 {
+            out[bit_len / 8u64] = out[bit_len / 8u64] | (1u8 << (7u8 - (bit_len % 8u64).to_u8()))
+        }
+        bit_len += 1u64
+        i += 1u64
+    }
+}
+
+// qrcode-core/src/bits.rs: byte_packing_matches_bit_reference_at_every_offset_and_version_group
+// Adapted from internal Bits offsets to encode_data's byte-mode header + payload bit layout;
+// expected bytes are built by the independent reference bit writer.
+test "byte_packing_matches_bit_reference_at_every_offset_and_version_group" {
+    let versions: [Version; 6] = [.V01, .V09, .V10, .V26, .V27, .V40]
+    let lengths: [u64; 8] = [0, 1, 2, 15, 31, 255, 256, 2048]
+    for vk in 0..6u64 {
+        let version = versions[vk]
+        let vi = version_index(version)
+        let cap = pq_tbl_capacity(.Byte, .L, version)
+        let max_len: u64 = if cap < 2048u64 { cap } else { 2048u64 }
+        for lk in 0..8u64 {
+            let len = lengths[lk]
+            if len > max_len { continue }
+            let data = Vec.with_capacity<u8>(len)
+            for i in 0..len { data.push((i % 256u64).to_u8()) }
+            let cci = cci_bits(vi, .Byte)
+            let got: [u8; 2304] = [0; 2304]
+            encode_data(data.view_of(), .Byte, cci, 0u64, 0u64, mut got)
+            let want: [u8; 2304] = [0; 2304]
+            let bits: u64 = 0u64
+            pq_qrs_write(mut want, mut bits, 0b0100u64, 4u64)
+            pq_qrs_write(mut want, mut bits, len, cci)
+            for i in 0..len { pq_qrs_write(mut want, mut bits, data[i].to_u64(), 8u64) }
+            let bytes = (bits + 7u64) / 8u64
+            for i in 0..bytes { assert got[i] == want[i] }
+        }
+    }
+}
+
+// qrcode-rs/src/lib.rs: builder_forces_byte_mode
+test "builder_forces_byte_mode" {
+    let optimal = encode(b"01234567", Options { version: .Some(.V02) })?
+    let byte = encode(b"01234567", Options { version: .Some(.V02), mode: .Some(.Byte) })?
+    let a = optimal.to_modules()
+    let b = byte.to_modules()
+    let different: bool = false
+    for i in 0..a.len() { if a[i] != b[i] { different = true } }
+    assert different
+}
+
+// qrcode-rs/src/lib.rs: force_mode_without_version_auto_selects
+// Kanji part omitted: our Mode has no Kanji.
+test "force_mode_without_version_auto_selects" {
+    let auto = encode(b"0123456789", Options.default())?
+    let forced_byte = encode(b"0123456789", Options { mode: .Some(.Byte) })?
+    let a = auto.to_modules()
+    let fb = forced_byte.to_modules()
+    let different: bool = false
+    for i in 0..a.len() { if a[i] != fb[i] { different = true } }
+    assert different
+    let forced_num = encode(b"0123456789", Options { mode: .Some(.Numeric) })?
+    let fnm = forced_num.to_modules()
+    assert a.len() == fnm.len()
+    for i in 0..a.len() { assert a[i] == fnm[i] }
+}
+
+// qrcode-core/src/bits.rs: tier_skipping_preserves_the_largest_valid_payloads
+// Kanji case and max-version resource-limit parameter omitted (not in our API).
+test "tier_skipping_preserves_the_largest_valid_payloads" {
+    let digits = Vec.with_capacity<u8>(7089)
+    for _ in 0..7089u64 { digits.push('1') }
+    let alnum = Vec.with_capacity<u8>(4296)
+    for _ in 0..4296u64 { alnum.push('A') }
+    let raw = Vec.with_capacity<u8>(2953)
+    for _ in 0..2953u64 { raw.push(0u8) }
+
+    let qd = encode(digits.view_of(), Options { ecl: .Some(.L) })?
+    assert qd.version == .V40
+    let qa = encode(alnum.view_of(), Options { ecl: .Some(.L) })?
+    assert qa.version == .V40
+    let qr = encode(raw.view_of(), Options { ecl: .Some(.L) })?
+    assert qr.version == .V40
+
+    let over_digits = Vec.with_capacity<u8>(7090)
+    for _ in 0..7090u64 { over_digits.push('1') }
+    match (try { encode(over_digits.view_of(), Options { ecl: .Some(.L) })? }) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .EncodedData,
+    }
+    let over_alnum = Vec.with_capacity<u8>(4297)
+    for _ in 0..4297u64 { over_alnum.push('A') }
+    match (try { encode(over_alnum.view_of(), Options { ecl: .Some(.L) })? }) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .EncodedData,
+    }
+    let over_raw = Vec.with_capacity<u8>(2954)
+    for _ in 0..2954u64 { over_raw.push(0u8) }
+    match (try { encode(over_raw.view_of(), Options { ecl: .Some(.L) })? }) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .EncodedData,
+    }
+}

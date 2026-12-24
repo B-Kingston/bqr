@@ -1,0 +1,704 @@
+namespace bqr.image
+
+// CSS color parsing ported from svgtypes 0.15.3 (color.rs, colors.rs, paint.rs,
+// number.rs, stream.rs, funciri.rs) and usvg 0.45.1 parser/style.rs, matching
+// fast_qr's SVG fill/stroke attributes.
+//
+// Rgba is straight (non-premultiplied) sRGB with straight alpha.
+
+@derive(Copy, Eq)
+priv struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+priv fn Rgba.black() -> Rgba { Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 } }
+
+// svgtypes Stream over a UTF-8 string. `pos` is a byte offset; like svgtypes,
+// positions stay on scalar boundaries because all scans stop on ASCII bytes.
+priv struct Stream {
+    pub text: str
+    pub pos: u64
+}
+
+priv fn s_at_end(s: Stream) -> bool { s.pos >= s.text.len() }
+
+priv fn s_curr(s: Stream) -> Option<u8> {
+    if s.pos >= s.text.len() { .None } else { .Some(s.text.byte(s.pos)) }
+}
+
+// ByteExt::is_space: `[ \r\n\t]`, ASCII only.
+priv fn is_svg_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_ascii_ident(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_'
+}
+
+priv fn s_skip_spaces(mut s: Stream) {
+    while s.pos < s.text.len() && is_svg_space(s.text.byte(s.pos)) {
+        s.pos += 1u64
+    }
+}
+
+priv fn s_starts_with(s: Stream, prefix: str) -> bool {
+    if s.pos > s.text.len() { return false }
+    let pl: u64 = prefix.len()
+    if s.text.len() - s.pos < pl { return false }
+    let i: u64 = 0u64
+    while i < pl {
+        if s.text.byte(s.pos + i) != prefix.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn unicode_non_space_end(s: str, from: u64) -> u64 {
+    let n: u64 = s.len()
+    let last: u64 = from
+    let i: u64 = from
+    while i < n {
+        let d: std.text.Decoded = std.text.decode_char(s, i)
+        if !std.text.is_whitespace(d.c) { last = i + d.len }
+        i += d.len
+    }
+    last
+}
+
+// Rust `str::trim`: strips Unicode White_Space at both ends. (Blood's
+// std.text.trim strips ASCII only.)
+priv fn unicode_trim(s: str) -> str {
+    let n: u64 = s.len()
+    let lo: u64 = 0u64
+    while lo < n {
+        let d: std.text.Decoded = std.text.decode_char(s, lo)
+        if !std.text.is_whitespace(d.c) { break }
+        lo += d.len
+    }
+    let last: u64 = unicode_non_space_end(s, lo)
+    s[lo..last].clone()
+}
+
+// Rust `str::trim_end`: strips trailing Unicode White_Space only.
+priv fn unicode_trim_end(s: str) -> str {
+    let last: u64 = unicode_non_space_end(s, 0u64)
+    s[0u64..last].clone()
+}
+
+// Parses a number from the stream exactly like svgtypes Stream::parse_number
+// (number.rs): optional sign, digits/fraction, optional exponent; rejects
+// non-finite values. Advances only on success.
+priv fn parse_number(mut s: Stream) -> Option<f64> {
+    s_skip_spaces(mut s)
+    let n: u64 = s.text.len()
+    let start: u64 = s.pos
+    if start >= n { return .None }
+    let p: u64 = start
+    let c: u8 = s.text.byte(p)
+    if c == '+' || c == '-' {
+        p += 1u64
+        if p >= n { return .None }
+        c = s.text.byte(p)
+    }
+    if is_digit(c) {
+        while p < n && is_digit(s.text.byte(p)) { p += 1u64 }
+    } else if c != '.' {
+        return .None
+    }
+    if p < n && s.text.byte(p) == '.' {
+        p += 1u64
+        while p < n && is_digit(s.text.byte(p)) { p += 1u64 }
+    }
+    if p < n {
+        let ec: u8 = s.text.byte(p)
+        if ec == 'e' || ec == 'E' {
+            // svgtypes calls next_byte() here, which errors at the last byte.
+            if p + 1u64 >= n { return .None }
+            let c2: u8 = s.text.byte(p + 1u64)
+            // Leave `em`/`ex` units alone.
+            if c2 != 'm' && c2 != 'x' {
+                p += 1u64
+                if p >= n { return .None }
+                let sc: u8 = s.text.byte(p)
+                if sc == '+' || sc == '-' {
+                    p += 1u64
+                    while p < n && is_digit(s.text.byte(p)) { p += 1u64 }
+                } else if is_digit(sc) {
+                    while p < n && is_digit(s.text.byte(p)) { p += 1u64 }
+                } else {
+                    return .None
+                }
+            }
+        }
+    }
+    let tok: str = s.text[start..p]
+    let v: f64 = match (try { std.num.parse_f64(tok)? }) {
+        .Ok(x) => x
+        .Err(_) => return .None
+    }
+    if !std.f64.is_finite(v) { return .None }
+    s.pos = p
+    .Some(v)
+}
+
+priv fn parse_list_separator(mut s: Stream) {
+    if s.pos < s.text.len() && s.text.byte(s.pos) == ',' {
+        s.pos += 1u64
+    }
+}
+
+priv fn parse_list_number(mut s: Stream) -> Option<f64> {
+    if s.pos >= s.text.len() { return .None }
+    let v: f64 = parse_number(mut s)?
+    s_skip_spaces(mut s)
+    parse_list_separator(mut s)
+    .Some(v)
+}
+
+priv fn parse_number_or_percent(mut s: Stream) -> Option<f64> {
+    s_skip_spaces(mut s)
+    let n: f64 = parse_number(mut s)?
+    if s.pos < s.text.len() && s.text.byte(s.pos) == '%' {
+        s.pos += 1u64
+        .Some(n / 100.0)
+    } else {
+        .Some(n)
+    }
+}
+
+priv fn parse_list_number_or_percent(mut s: Stream) -> Option<f64> {
+    if s.pos >= s.text.len() { return .None }
+    let v: f64 = parse_number_or_percent(mut s)?
+    s_skip_spaces(mut s)
+    parse_list_separator(mut s)
+    .Some(v)
+}
+
+// Rust float `as u8` saturation after .round().
+priv fn round_to_u8(x: f64) -> u8 {
+    let r: f64 = std.f64.round(x)
+    if !(r > 0.0) { return 0u8 }
+    if r >= 255.0 { return 255u8 }
+    r.to_i32().to_u8()
+}
+
+priv fn round_f32_to_u8(x: f32) -> u8 {
+    let r: f32 = std.f32.round(x)
+    if !(r > 0.0f32) { return 0u8 }
+    if r >= 255.0f32 { return 255u8 }
+    r.to_i32().to_u8()
+}
+
+priv fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' }
+    else if b >= 'a' && b <= 'f' { b - 'a' + 10u8 }
+    else { b - 'A' + 10u8 }
+}
+
+priv fn hex_pair(h: str, a: u64, b: u64) -> u8 {
+    (hex_val(h.byte(a)) << 4u8) | hex_val(h.byte(b))
+}
+
+priv fn short_hex_val(b: u8) -> u8 {
+    let h: u8 = hex_val(b)
+    (h << 4u8) | h
+}
+
+// svgtypes color.rs hsl_to_rgb: all arithmetic in f32.
+priv fn hue_to_rgb(t1: f32, t2: f32, hue_in: f32) -> f32 {
+    let hue: f32 = hue_in
+    if hue < 0.0f32 { hue += 6.0f32 }
+    if hue >= 6.0f32 { hue -= 6.0f32 }
+    if hue < 1.0f32 { (t2 - t1) * hue + t1 }
+    else if hue < 3.0f32 { t2 }
+    else if hue < 4.0f32 { (t2 - t1) * (4.0f32 - hue) + t1 }
+    else { t1 }
+}
+
+priv fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> Rgba {
+    let t2: f32 = if lightness <= 0.5f32 {
+        lightness * (saturation + 1.0f32)
+    } else {
+        lightness + saturation - (lightness * saturation)
+    }
+    let t1: f32 = lightness * 2.0f32 - t2
+    let red: f32 = hue_to_rgb(t1, t2, hue + 2.0f32)
+    let green: f32 = hue_to_rgb(t1, t2, hue)
+    let blue: f32 = hue_to_rgb(t1, t2, hue - 2.0f32)
+    Rgba {
+        r: round_f32_to_u8(red * 255.0f32)
+        g: round_f32_to_u8(green * 255.0f32)
+        b: round_f32_to_u8(blue * 255.0f32)
+        a: 255u8
+    }
+}
+
+priv fn clamp_f64_01(v: f64) -> f64 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+priv fn parse_rgb(mut s: Stream) -> Option<Rgba> {
+    if s_curr(s) != .Some('(') { return .None }
+    s.pos += 1u64
+    let value: f64 = parse_number(mut s)?
+    let is_percent: bool = false
+    if s_curr(s) == .Some('%') {
+        s.pos += 1u64
+        is_percent = true
+    }
+    s_skip_spaces(mut s)
+    parse_list_separator(mut s)
+    let color: Rgba = Rgba.black()
+    if is_percent {
+        // Division and multiply stay separate to match svgtypes red rounding.
+        color.r = round_to_u8((value / 100.0) * 255.0)
+        let g: f64 = parse_list_number_or_percent(mut s)?
+        color.g = round_to_u8(g * 255.0)
+        let b: f64 = parse_list_number_or_percent(mut s)?
+        color.b = round_to_u8(b * 255.0)
+    } else {
+        color.r = round_to_u8(value)
+        let g: f64 = parse_list_number(mut s)?
+        color.g = round_to_u8(g)
+        let b: f64 = parse_list_number(mut s)?
+        color.b = round_to_u8(b)
+    }
+    finish_color_list(mut s, mut color)
+}
+
+priv fn finish_color_list(mut s: Stream, mut color: Rgba) -> Option<Rgba> {
+    s_skip_spaces(mut s)
+    if s_curr(s) != .Some(')') {
+        let a: f64 = parse_list_number(mut s)?
+        color.a = round_to_u8(a * 255.0)
+    }
+    s_skip_spaces(mut s)
+    if s_curr(s) != .Some(')') { return .None }
+    s.pos += 1u64
+    .Some(color)
+}
+
+priv fn parse_hsl(mut s: Stream) -> Option<Rgba> {
+    if s_curr(s) != .Some('(') { return .None }
+    s.pos += 1u64
+    let hue_in: f64 = parse_list_number(mut s)?
+    let hue: f64 = ((hue_in % 360.0) + 360.0) % 360.0
+    let sat_in: f64 = parse_list_number_or_percent(mut s)?
+    let saturation: f64 = clamp_f64_01(sat_in)
+    let light_in: f64 = parse_list_number_or_percent(mut s)?
+    let lightness: f64 = clamp_f64_01(light_in)
+    let color: Rgba = hsl_to_rgb(hue.to_f32() / 60.0f32, saturation.to_f32(), lightness.to_f32())
+    finish_color_list(mut s, mut color)
+}
+
+// svgtypes Stream::parse_color. The caller checks the stream end (Color::from_str).
+priv fn parse_color_stream(mut s: Stream) -> Option<Rgba> {
+    s_skip_spaces(mut s)
+    if s.pos >= s.text.len() { return .None }
+    if s.text.byte(s.pos) == '#' {
+        s.pos += 1u64
+        let start: u64 = s.pos
+        while s.pos < s.text.len() && is_hex_digit(s.text.byte(s.pos)) {
+            s.pos += 1u64
+        }
+        let h: str = s.text[start..s.pos]
+        let n: u64 = h.len()
+        if n == 6u64 {
+            return .Some(Rgba {
+                r: hex_pair(h, 0u64, 1u64)
+                g: hex_pair(h, 2u64, 3u64)
+                b: hex_pair(h, 4u64, 5u64)
+                a: 255u8
+            })
+        } else if n == 8u64 {
+            return .Some(Rgba {
+                r: hex_pair(h, 0u64, 1u64)
+                g: hex_pair(h, 2u64, 3u64)
+                b: hex_pair(h, 4u64, 5u64)
+                a: hex_pair(h, 6u64, 7u64)
+            })
+        } else if n == 3u64 {
+            return .Some(Rgba {
+                r: short_hex_val(h.byte(0u64))
+                g: short_hex_val(h.byte(1u64))
+                b: short_hex_val(h.byte(2u64))
+                a: 255u8
+            })
+        } else if n == 4u64 {
+            return .Some(Rgba {
+                r: short_hex_val(h.byte(0u64))
+                g: short_hex_val(h.byte(1u64))
+                b: short_hex_val(h.byte(2u64))
+                a: short_hex_val(h.byte(3u64))
+            })
+        }
+        return .None
+    }
+    let start: u64 = s.pos
+    while s.pos < s.text.len() && is_ascii_ident(s.text.byte(s.pos)) {
+        s.pos += 1u64
+    }
+    let raw_name: str = s.text[start..s.pos].clone()
+    let name: str = std.text.ascii_lower_str(raw_name)
+    if name == "rgb" || name == "rgba" {
+        return parse_rgb(mut s)
+    }
+    if name == "hsl" || name == "hsla" {
+        return parse_hsl(mut s)
+    }
+    named_color(name)
+}
+
+// svgtypes Color::from_str: parse one color, then require only ASCII spaces
+// to the end of the text. Does not Unicode-trim (that is Paint::from_str).
+priv fn parse_color_text(text: str) -> Option<Rgba> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    let color: Rgba = parse_color_stream(mut s)?
+    s_skip_spaces(mut s)
+    if !s_at_end(s) { return .None }
+    .Some(color)
+}
+
+// svgtypes funciri.rs Stream::parse_func_iri: validates `url(...)` and advances
+// the stream through the closing `)`. Quoted ids are trimmed at the end only.
+priv fn parse_func_iri(mut s: Stream) -> Option<str> {
+    s_skip_spaces(mut s)
+    if !s_starts_with(s, "url(") { return .None }
+    s.pos += 4u64
+    s_skip_spaces(mut s)
+    let quote: u8 = 0u8
+    let quoted: bool = false
+    if s.pos < s.text.len() {
+        let q: u8 = s.text.byte(s.pos)
+        if q == '\'' || q == '"' {
+            quote = q
+            quoted = true
+            s.pos += 1u64
+            s_skip_spaces(mut s)
+        }
+    }
+    if s_curr(s) != .Some('#') { return .None }
+    s.pos += 1u64
+    let link_start: u64 = s.pos
+    if quoted {
+        while s.pos < s.text.len() && s.text.byte(s.pos) != quote {
+            s.pos += 1u64
+        }
+    } else {
+        while s.pos < s.text.len() && s.text.byte(s.pos) != ' ' && s.text.byte(s.pos) != ')' {
+            s.pos += 1u64
+        }
+    }
+    let link: str = if quoted {
+        unicode_trim_end(s.text[link_start..s.pos].clone())
+    } else {
+        s.text[link_start..s.pos].clone()
+    }
+    if link.len() == 0u64 { return .None }
+    if std.text.contains(link, "'") || std.text.contains(link, "\"") { return .None }
+    s_skip_spaces(mut s)
+    if quoted {
+        if s_curr(s) != .Some(quote) { return .None }
+        s.pos += 1u64
+        s_skip_spaces(mut s)
+    }
+    if s_curr(s) != .Some(')') { return .None }
+    s.pos += 1u64
+    .Some(link)
+}
+
+@derive(Copy)
+priv enum PaintResult {
+    NotPainted
+    Painted(Rgba)
+    PaintError
+}
+
+// svgtypes Paint::from_str + usvg convert_paint with the root defaults:
+// fill defaults to black, stroke to none; currentColor is black; paint servers
+// have no document here; context-fill/context-stroke have no context element.
+// svgtree resolves exact `inherit` before paint parsing, so exact "inherit" is
+// black for fill and none for stroke, while trimmed " inherit " parses as
+// Paint::Inherit and paints nothing.
+priv fn classify_paint(text: str, stroke: bool) -> PaintResult {
+    if text == "inherit" {
+        if stroke { return .NotPainted }
+        return .Painted(Rgba.black())
+    }
+    let t: str = unicode_trim(text)
+    // Paint::from_str keywords are case-sensitive.
+    if t == "none" || t == "inherit" || t == "context-fill" || t == "context-stroke" {
+        return .NotPainted
+    }
+    if t == "currentColor" {
+        return .Painted(Rgba.black())
+    }
+    if std.text.starts_with(t, "url(") {
+        let s: Stream = Stream { text: t.clone(), pos: 0u64 }
+        match parse_func_iri(mut s) {
+            .Some(_) => {},
+            .None => return .PaintError,
+        }
+        s_skip_spaces(mut s)
+        if s_at_end(s) {
+            return .NotPainted
+        }
+        let fallback: str = t[s.pos..t.len()].clone()
+        if fallback == "none" { return .NotPainted }
+        if fallback == "currentColor" { return .Painted(Rgba.black()) }
+        match parse_color_text(fallback) {
+            .Some(c) => return .Painted(c)
+            .None => return .PaintError
+        }
+    }
+    match parse_color_text(t) {
+        .Some(c) => .Painted(c)
+        .None => .PaintError
+    }
+}
+
+/// Parses an SVG `fill` value. `.None` means the element is not painted (`none`,
+/// an unresolved paint server, context paint, or an `inherit` that is not the
+/// exact svgtree-resolved value); an invalid value falls back to black.
+priv fn parse_fill(text: str) -> Option<Rgba> {
+    match classify_paint(text, false) {
+        .NotPainted => .None
+        .Painted(c) => .Some(c)
+        .PaintError => .Some(Rgba.black())
+    }
+}
+
+/// Parses an SVG `stroke` value. Stroke's inherited/initial paint is none:
+/// `inherit`, context paint, and invalid values paint no stroke.
+priv fn parse_stroke(text: str) -> Option<Rgba> {
+    match classify_paint(text, true) {
+        .NotPainted => .None
+        .Painted(c) => .Some(c)
+        .PaintError => .None
+    }
+}
+
+// All 148 CSS/SVG named colors from svgtypes 0.15.3 colors.rs, sorted by
+// ASCII name, packed as 0xRRGGBBAA. Includes `transparent` (alpha 0).
+priv const NAMED_COLOR_KEYS: [str; 148] = [
+    "aliceblue",
+    "antiquewhite",
+    "aqua",
+    "aquamarine",
+    "azure",
+    "beige",
+    "bisque",
+    "black",
+    "blanchedalmond",
+    "blue",
+    "blueviolet",
+    "brown",
+    "burlywood",
+    "cadetblue",
+    "chartreuse",
+    "chocolate",
+    "coral",
+    "cornflowerblue",
+    "cornsilk",
+    "crimson",
+    "cyan",
+    "darkblue",
+    "darkcyan",
+    "darkgoldenrod",
+    "darkgray",
+    "darkgreen",
+    "darkgrey",
+    "darkkhaki",
+    "darkmagenta",
+    "darkolivegreen",
+    "darkorange",
+    "darkorchid",
+    "darkred",
+    "darksalmon",
+    "darkseagreen",
+    "darkslateblue",
+    "darkslategray",
+    "darkslategrey",
+    "darkturquoise",
+    "darkviolet",
+    "deeppink",
+    "deepskyblue",
+    "dimgray",
+    "dimgrey",
+    "dodgerblue",
+    "firebrick",
+    "floralwhite",
+    "forestgreen",
+    "fuchsia",
+    "gainsboro",
+    "ghostwhite",
+    "gold",
+    "goldenrod",
+    "gray",
+    "green",
+    "greenyellow",
+    "grey",
+    "honeydew",
+    "hotpink",
+    "indianred",
+    "indigo",
+    "ivory",
+    "khaki",
+    "lavender",
+    "lavenderblush",
+    "lawngreen",
+    "lemonchiffon",
+    "lightblue",
+    "lightcoral",
+    "lightcyan",
+    "lightgoldenrodyellow",
+    "lightgray",
+    "lightgreen",
+    "lightgrey",
+    "lightpink",
+    "lightsalmon",
+    "lightseagreen",
+    "lightskyblue",
+    "lightslategray",
+    "lightslategrey",
+    "lightsteelblue",
+    "lightyellow",
+    "lime",
+    "limegreen",
+    "linen",
+    "magenta",
+    "maroon",
+    "mediumaquamarine",
+    "mediumblue",
+    "mediumorchid",
+    "mediumpurple",
+    "mediumseagreen",
+    "mediumslateblue",
+    "mediumspringgreen",
+    "mediumturquoise",
+    "mediumvioletred",
+    "midnightblue",
+    "mintcream",
+    "mistyrose",
+    "moccasin",
+    "navajowhite",
+    "navy",
+    "oldlace",
+    "olive",
+    "olivedrab",
+    "orange",
+    "orangered",
+    "orchid",
+    "palegoldenrod",
+    "palegreen",
+    "paleturquoise",
+    "palevioletred",
+    "papayawhip",
+    "peachpuff",
+    "peru",
+    "pink",
+    "plum",
+    "powderblue",
+    "purple",
+    "red",
+    "rosybrown",
+    "royalblue",
+    "saddlebrown",
+    "salmon",
+    "sandybrown",
+    "seagreen",
+    "seashell",
+    "sienna",
+    "silver",
+    "skyblue",
+    "slateblue",
+    "slategray",
+    "slategrey",
+    "snow",
+    "springgreen",
+    "steelblue",
+    "tan",
+    "teal",
+    "thistle",
+    "tomato",
+    "transparent",
+    "turquoise",
+    "violet",
+    "wheat",
+    "white",
+    "whitesmoke",
+    "yellow",
+    "yellowgreen",
+]
+
+priv const NAMED_COLOR_VALUES: [u32; 148] = [
+    0xF0F8FFFFu32, 0xFAEBD7FFu32, 0x00FFFFFFu32, 0x7FFFD4FFu32,
+    0xF0FFFFFFu32, 0xF5F5DCFFu32, 0xFFE4C4FFu32, 0x000000FFu32,
+    0xFFEBCDFFu32, 0x0000FFFFu32, 0x8A2BE2FFu32, 0xA52A2AFFu32,
+    0xDEB887FFu32, 0x5F9EA0FFu32, 0x7FFF00FFu32, 0xD2691EFFu32,
+    0xFF7F50FFu32, 0x6495EDFFu32, 0xFFF8DCFFu32, 0xDC143CFFu32,
+    0x00FFFFFFu32, 0x00008BFFu32, 0x008B8BFFu32, 0xB8860BFFu32,
+    0xA9A9A9FFu32, 0x006400FFu32, 0xA9A9A9FFu32, 0xBDB76BFFu32,
+    0x8B008BFFu32, 0x556B2FFFu32, 0xFF8C00FFu32, 0x9932CCFFu32,
+    0x8B0000FFu32, 0xE9967AFFu32, 0x8FBC8FFFu32, 0x483D8BFFu32,
+    0x2F4F4FFFu32, 0x2F4F4FFFu32, 0x00CED1FFu32, 0x9400D3FFu32,
+    0xFF1493FFu32, 0x00BFFFFFu32, 0x696969FFu32, 0x696969FFu32,
+    0x1E90FFFFu32, 0xB22222FFu32, 0xFFFAF0FFu32, 0x228B22FFu32,
+    0xFF00FFFFu32, 0xDCDCDCFFu32, 0xF8F8FFFFu32, 0xFFD700FFu32,
+    0xDAA520FFu32, 0x808080FFu32, 0x008000FFu32, 0xADFF2FFFu32,
+    0x808080FFu32, 0xF0FFF0FFu32, 0xFF69B4FFu32, 0xCD5C5CFFu32,
+    0x4B0082FFu32, 0xFFFFF0FFu32, 0xF0E68CFFu32, 0xE6E6FAFFu32,
+    0xFFF0F5FFu32, 0x7CFC00FFu32, 0xFFFACDFFu32, 0xADD8E6FFu32,
+    0xF08080FFu32, 0xE0FFFFFFu32, 0xFAFAD2FFu32, 0xD3D3D3FFu32,
+    0x90EE90FFu32, 0xD3D3D3FFu32, 0xFFB6C1FFu32, 0xFFA07AFFu32,
+    0x20B2AAFFu32, 0x87CEFAFFu32, 0x778899FFu32, 0x778899FFu32,
+    0xB0C4DEFFu32, 0xFFFFE0FFu32, 0x00FF00FFu32, 0x32CD32FFu32,
+    0xFAF0E6FFu32, 0xFF00FFFFu32, 0x800000FFu32, 0x66CDAAFFu32,
+    0x0000CDFFu32, 0xBA55D3FFu32, 0x9370DBFFu32, 0x3CB371FFu32,
+    0x7B68EEFFu32, 0x00FA9AFFu32, 0x48D1CCFFu32, 0xC71585FFu32,
+    0x191970FFu32, 0xF5FFFAFFu32, 0xFFE4E1FFu32, 0xFFE4B5FFu32,
+    0xFFDEADFFu32, 0x000080FFu32, 0xFDF5E6FFu32, 0x808000FFu32,
+    0x6B8E23FFu32, 0xFFA500FFu32, 0xFF4500FFu32, 0xDA70D6FFu32,
+    0xEEE8AAFFu32, 0x98FB98FFu32, 0xAFEEEEFFu32, 0xDB7093FFu32,
+    0xFFEFD5FFu32, 0xFFDAB9FFu32, 0xCD853FFFu32, 0xFFC0CBFFu32,
+    0xDDA0DDFFu32, 0xB0E0E6FFu32, 0x800080FFu32, 0xFF0000FFu32,
+    0xBC8F8FFFu32, 0x4169E1FFu32, 0x8B4513FFu32, 0xFA8072FFu32,
+    0xF4A460FFu32, 0x2E8B57FFu32, 0xFFF5EEFFu32, 0xA0522DFFu32,
+    0xC0C0C0FFu32, 0x87CEEBFFu32, 0x6A5ACDFFu32, 0x708090FFu32,
+    0x708090FFu32, 0xFFFAFAFFu32, 0x00FF7FFFu32, 0x4682B4FFu32,
+    0xD2B48CFFu32, 0x008080FFu32, 0xD8BFD8FFu32, 0xFF6347FFu32,
+    0x00000000u32, 0x40E0D0FFu32, 0xEE82EEFFu32, 0xF5DEB3FFu32,
+    0xFFFFFFFFu32, 0xF5F5F5FFu32, 0xFFFF00FFu32, 0x9ACD32FFu32,
+]
+
+priv fn named_color(low: str) -> Option<Rgba> {
+    let lo: u64 = 0u64
+    let hi: u64 = 148u64
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let ord: std.Ordering = std.text.cmp(NAMED_COLOR_KEYS[mid], low)
+        match ord {
+            .Equal => {
+                let v: u32 = NAMED_COLOR_VALUES[mid]
+                return .Some(Rgba {
+                    r: ((v >> 24u32) & 255u32).to_u8()
+                    g: ((v >> 16u32) & 255u32).to_u8()
+                    b: ((v >> 8u32) & 255u32).to_u8()
+                    a: (v & 255u32).to_u8()
+                })
+            }
+            .Less => lo = mid + 1u64
+            .Greater => hi = mid
+        }
+    }
+    .None
+}

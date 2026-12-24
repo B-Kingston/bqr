@@ -1,0 +1,643 @@
+namespace bqr.image
+
+// Golden pixels from fast_qr 0.15.0's ImageBuilder and regression tests for
+// embedded picture resolution, notices, limits and unsupported SVG features.
+
+priv fn et_test8_png() -> str {
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAsklEQVR42j2PoQ0EIRBFVxL06hMoCkBRAZpQBEFTwAVFAaitgAIoggIoggLw/1gmuZHzhvc/17VHSQEnNaK0KDIA/fMd8sHLrtsIKMPhjD2gmIRmwoHL7KPb6wOc54heoHh6+e6WT/sgW6is4bJAzPzAlh+MnLDyNt01QNV0LC8slaNVgVHJfFSqU2bsD0oXVLJbrK63YVKmm9S+TI02LcbkWFPQT05JlhBZQGEWjel/5A9zOH3vqwPQHQAAAABJRU5ErkJggg=="
+}
+
+priv fn et_one_png() -> str {
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mM4YRS1BQAFIwIJcc+HRAAAAABJRU5ErkJggg=="
+}
+
+priv fn et_pal_png() -> str {
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAEAQMAAACTPww9AAAABlBMVEX/AAAAgP9XImXFAAAAAnRSTlP/ZK9olQsAAAAOSURBVHjaY4hiWMoAxAAHagH/xkYoLQAAAABJRU5ErkJggg=="
+}
+
+priv fn et_webp() -> str {
+    "UklGRq4AAABXRUJQVlA4TKIAAAAvB8ABEGeBmJEkFcqgH8qh9PM8ToJJI0mCih8+3tJPyksZES9AMSRJUmPM9RqaxVjkgdijMAgkbWw+nvx1QN7fN9hiGGPGTNAkxhAIQiAzWDKmRGaM4JydWwVCjMwXxiwRhJiYJtu4xv22PQEDSZIMZ3t1NvtsX0T/A/0wzbzRdiOXB1fDOFnBMwijFNt++B6RFSXp4stZ1T8caiUFaFvmJQA="
+}
+
+priv fn et_gif() -> str {
+    "R0lGODlhBAAEAKEAAP8AAADIAAAA/wAAACH5BAEAAAMALAAAAAAEAAQAAAINBEMRDEcwFMFwBEMRLAA7"
+}
+
+priv fn et_pct_t4() -> str {
+    let s = "%89PNG%0D%0A%1A%0A%00%00%00%0DIHDR%00%00%00%04%00%00%00%04%08%02%00%00%00%26%93%09%29"
+    s.push("%00%00%00%3DIDATx%DA%05%C1%21%01%000%08%04%40%CC%0C%FA%1B%90%84%06%DF%80%244%40c%96d%0D%08A%98%DD%89")
+    s.push("%E2%10%D6%F0E%88%D2Ho%C62E%CBY%D1%95%5BWt%82%93%3Dw%E7%7D%96%AB%14%01%B4%EF%5D%D5%00%00%00%00IEND%AEB%60%82")
+    s
+}
+
+priv fn et_uri_png(b64: str) -> str { "data:image/png;base64,${b64}" }
+priv fn et_decode_png_b64(b64: str) -> Option<Vec<u8>> {
+    match (try { std.enc.base64_decode_vec(std.bytes.of_str(b64), std.enc.Base64.Standard)? }) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+priv fn et_uri_webp(b64: str) -> str { "data:image/webp;base64,${b64}" }
+priv fn et_uri_gif(b64: str) -> str { "data:image/gif;base64,${b64}" }
+
+priv fn et_svg_uri(svg: str) -> str {
+    let bytes: Vec<u8> = std.bytes.of_str(svg)
+    let b64: str = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+    "data:image/svg+xml;base64,${b64}"
+}
+
+priv fn et_qr(input: [u8], ecl: bqr.Ecl, version: bqr.Version) -> Option<bqr.QrCode> {
+    match (try { bqr.encode(input, bqr.Options.default().with_ecl(ecl).with_version(version))? }) {
+        .Ok(q) => .Some(q),
+        .Err(_) => .None,
+    }
+}
+
+priv fn et_has_notice(notices: [ImageNotice], want: ImageNotice) -> bool {
+    let i: u64 = 0u64
+    while i < notices.len() {
+        if notices[i] == want { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn et_pixmap(move rep: PixmapReport, w: u64, h: u64, fnv: u64) {
+    assert rep.pixmap.width == w && rep.pixmap.height == h
+    assert rep.pixmap.pixels.len() == w * h * 4u64
+    assert std.hash.fnv1a(rep.pixmap.pixels.view_of()) == fnv
+    assert rep.notices.len() == 0u64
+}
+
+priv fn et_expect_feature(q: bqr.QrCode, svg: str, want: SvgFeature) {
+    let uri: str = if svg.starts_with("data:") { svg } else { et_svg_uri(svg) }
+    let options: Options = Options { svg: bqr.SvgOptions.default().with_image(uri) }
+    let got: bool = match (try { let _ = to_pixmap(q, options)?; false }) {
+        .Ok(v) => v,
+        .Err(e) => match e {
+            .UnsupportedSvgFeature { feature } => feature == want,
+            _ => false,
+        },
+    }
+    assert got
+}
+
+priv fn et_expect_svg_skip(q: bqr.QrCode, svg: str) {
+    let uri: str = if svg.starts_with("data:") { svg } else { et_svg_uri(svg) }
+    let options: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+    }
+    let rep: PixmapReport = to_pixmap_report(q, options) catch { _ => { assert false; return } }
+    assert et_has_notice(rep.notices.view_of(), .SvgMalformed)
+    assert std.hash.fnv1a(rep.pixmap.pixels.view_of()) == 7206160924637624283u64
+}
+
+test "golden pixels: embedded PNG base64, percent-encoded and text/plain data URIs" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let uri: str = et_uri_png(et_test8_png())
+    let o1: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+    }
+    et_pixmap(to_pixmap_report(q, o1) catch { _ => { assert false; return } }, 37u64, 37u64, 13973261386699232851u64)
+
+    let qh: bqr.QrCode = match et_qr(b"hello", .H, .V01) { .Some(v) => v, .None => { assert false; return } }
+    let uri2: str = "data:image/png,${et_pct_t4()}"
+    let o2: Options = Options {
+        svg: bqr.SvgOptions.default().with_margin(2u64).with_image(uri2)
+            .with_image_background_color(bqr.Color.from_owned("#00ff0080"))
+            .with_image_background_shape(.Circle).with_image_size(18.5f64).with_image_gap(1.5f64)
+            .with_image_position(10.0f64, 6.0f64),
+        fit_width: .Some(157u64),
+    }
+    et_pixmap(to_pixmap_report(qh, o2) catch { _ => { assert false; return } }, 157u64, 157u64, 3218100745075663372u64)
+
+    let uri3: str = "data:text/plain;base64,${et_test8_png()}"
+    let o3: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(uri3).with_image_background_color(bqr.Color.from_owned("#ff0000"))
+            .with_image_size(15.5f64).with_image_gap(0.5f64).with_image_position(5.0f64, 6.0f64),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, o3) catch { _ => { assert false; return } }, 127u64, 127u64, 10692339643455773375u64)
+}
+
+test "golden pixels: embedded WebP, GIF and palette PNG" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let ow: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_webp(et_webp()))
+            .with_image_background_color(bqr.Color.from_owned("#112233"))
+            .with_image_background_shape(.RoundedSquare)
+            .with_image_size(20.0f64).with_image_gap(2.0f64),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, ow) catch { _ => { assert false; return } }, 127u64, 127u64, 14354345214638754620u64)
+
+    let og: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_gif(et_gif()))
+            .with_image_background_color(bqr.Color.from_owned("#112233cc"))
+            .with_image_background_shape(.Circle),
+        fit_width: .Some(200u64),
+    }
+    et_pixmap(to_pixmap_report(q, og) catch { _ => { assert false; return } }, 200u64, 200u64, 6172365497639156434u64)
+
+    let op: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_png(et_pal_png()))
+            .with_image_background_color(bqr.Color.from_owned("#ffffff")),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, op) catch { _ => { assert false; return } }, 127u64, 127u64, 5797824776940427491u64)
+}
+
+test "golden pixels: 1x1 PNG with bicubic alpha overshoot" {
+    let q: bqr.QrCode = match et_qr(b"hello", .M, .V01) { .Some(v) => v, .None => { assert false; return } }
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_margin(0u64).with_image(et_uri_png(et_one_png()))
+            .with_image_background_color(bqr.Color.from_owned("#000000")),
+        fit_width: .Some(57u64),
+    }
+    et_pixmap(to_pixmap_report(q, o) catch { _ => { assert false; return } }, 56u64, 56u64, 11973838266336958604u64)
+}
+
+test "embedded picture to_png decodes to the exact pixmap and carries the same notices" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let uri: str = et_uri_png(et_test8_png())
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    let prep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+    let pngrep: PngReport = to_png_report(q, o) catch { _ => { assert false; return } }
+    assert prep.notices.len() == 0u64 && pngrep.notices.len() == 0u64
+    let dec = match (try { image.decode(pngrep.png.view_of(), image.Caps.default())? }) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    assert dec.w.to_u64() == prep.pixmap.width && dec.h.to_u64() == prep.pixmap.height
+    assert std.bytes.eq(dec.pixels.view_of(), prep.pixmap.pixels.view_of())
+}
+
+test "local file bytes render like a data URI and missing paths skip with a notice" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let raw: Vec<u8> = match et_decode_png_b64(et_test8_png()) { .Some(v) => v, .None => { assert false; return } }
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("logo.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(move raw),
+    }
+    let rep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+    assert rep.notices.len() == 0u64
+    assert std.hash.fnv1a(rep.pixmap.pixels.view_of()) == 13973261386699232851u64
+
+    let missing: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("missing.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+    }
+    let mrep: PixmapReport = to_pixmap_report(q, missing) catch { _ => { assert false; return } }
+    assert et_has_notice(mrep.notices.view_of(), .NotAPath)
+    assert std.hash.fnv1a(mrep.pixmap.pixels.view_of()) == 7206160924637624283u64
+
+    let raw2: Vec<u8> = match et_decode_png_b64(et_test8_png()) { .Some(v) => v, .None => { assert false; return } }
+    let o2: Options = Options.default()
+        .with_svg(bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000")))
+        .with_image_file("logo.png", raw2)
+    let rep2: PixmapReport = to_pixmap_report(q, o2) catch { _ => { assert false; return } }
+    assert rep2.notices.len() == 0u64
+    assert std.hash.fnv1a(rep2.pixmap.pixels.view_of()) == 13973261386699232851u64
+
+    // A local .svg path names an SVG document directly; its bytes must equal the URI render.
+    let svgdoc: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='#2288cc'/></svg>"
+    let svg_uri: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_svg_uri(svgdoc)).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    let svg_ref: PixmapReport = to_pixmap_report(q, svg_uri) catch { _ => { assert false; return } }
+    let svg_loc: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("logo.svg").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(std.bytes.of_str(svgdoc)),
+        fit_width: .Some(127u64),
+    }
+    let svg_rep: PixmapReport = to_pixmap_report(q, svg_loc) catch { _ => { assert false; return } }
+    assert svg_rep.notices.len() == 0u64
+    assert std.bytes.eq(svg_rep.pixmap.pixels.view_of(), svg_ref.pixmap.pixels.view_of())
+}
+
+test "broken, truncated and unknown pictures draw the same pixels as a skipped image with notices" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let bg_svg: bqr.SvgOptions = bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000"))
+    let base: Options = Options { svg: bg_svg.with_image("https://x.com/a.png") }
+    let basep: Pixmap = to_pixmap(q, base) catch { _ => { assert false; return } }
+    assert std.hash.fnv1a(basep.pixels.view_of()) == 7206160924637624283u64
+
+    let uris: Vec<str> = [
+        "data:image/png;base64,iVBORw0KGgo=",
+        "data:image/png;base64,!!!notbase64!!!",
+        "data:image/bmp;base64,Qk0=",
+        "data:image/png;base64,",
+        "data:text/plain,not an image",
+        "data:image/svg+xml;base64,PHN2Zz4=",
+    ]
+    for u in uris {
+        let options: Options = Options { svg: bqr.SvgOptions.default().with_image(u.clone()).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+        let rep: PixmapReport = to_pixmap_report(q, options) catch { _ => { assert false; return } }
+        assert rep.notices.len() > 0u64
+        assert std.bytes.eq(rep.pixmap.pixels.view_of(), basep.pixels.view_of())
+    }
+
+    let unknown: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("unknown.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(Vec.filled<u8>(32u64, 42u8)),
+    }
+    let urep: PixmapReport = to_pixmap_report(q, unknown) catch { _ => { assert false; return } }
+    assert et_has_notice(urep.notices.view_of(), .NotAnImage)
+    assert std.bytes.eq(urep.pixmap.pixels.view_of(), basep.pixels.view_of())
+
+    let truncated: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("trunc.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(Vec.filled<u8>(64u64, 0u8)),
+    }
+    let trep: PixmapReport = to_pixmap_report(q, truncated) catch { _ => { assert false; return } }
+    assert trep.notices.len() > 0u64
+    assert std.bytes.eq(trep.pixmap.pixels.view_of(), basep.pixels.view_of())
+}
+
+test "limits: oversized image bytes and declared pixel bombs are rejected before decoding" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let base_svg: bqr.SvgOptions = bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000"))
+    let bp: Pixmap = to_pixmap(q, Options { svg: base_svg.with_image("https://x.com/a.png") }) catch { _ => { assert false; return } }
+
+    let big: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("big.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(Vec.filled<u8>(MAX_IMAGE_BYTES + 1u64, 0u8)),
+    }
+    let brep: PixmapReport = to_pixmap_report(q, big) catch { _ => { assert false; return } }
+    assert et_has_notice(brep.notices.view_of(), .TooLarge)
+    assert std.bytes.eq(brep.pixmap.pixels.view_of(), bp.pixels.view_of())
+
+    // Minimal PNG header declaring 5000x5000 (25M pixels > MAX_IMAGE_PIXELS).
+    let bomb_bytes: Vec<u8> = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d494844520000138800001388") ?? Vec.new<u8>()
+    let bomb: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("bomb.png").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(bomb_bytes),
+    }
+    let bomb_rep: PixmapReport = to_pixmap_report(q, bomb) catch { _ => { assert false; return } }
+    assert et_has_notice(bomb_rep.notices.view_of(), .PixelLimit)
+    assert std.bytes.eq(bomb_rep.pixmap.pixels.view_of(), bp.pixels.view_of())
+}
+
+test "nested SVG features report typed errors instead of silently dropping content" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let r: str = "x"
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text x='1' y='1'>${r}</text></svg>", .Text)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><mask id='m'><rect width='10' height='10' fill='#fff'/></mask></svg>", .Mask)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><defs><filter id='f'><feGaussianBlur stdDeviation='1'/></filter></defs></svg>", .Filter)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><defs><clipPath id='c'><circle cx='5' cy='5' r='2'/></clipPath></defs></svg>", .ClipPath)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><defs><radialGradient id='g'><stop offset='0' stop-color='#fff'/></radialGradient></defs></svg>", .RadialGradient)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><defs><pattern id='p' width='2' height='2'><rect width='1' height='1'/></pattern></defs></svg>", .Pattern)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><style>.a{fill:red}</style><rect class='a' width='4' height='4'/></svg>", .StyleSheet)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><defs><marker id='m'/></defs></svg>", .Marker)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M1 1 H9' stroke='#000' stroke-dasharray='2 1'/></svg>", .StrokeDash)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' marker-start='url(#m)'/></svg>", .Marker)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4'><animate attributeName='x' dur='1s'/></rect></svg>", .Animation)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><script>1</script></svg>", .Script)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><switch><rect width='4' height='4'/></switch></svg>", .Switch)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><svg width='4' height='4'><rect width='4' height='4'/></svg></svg>", .NestedSvg)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><image href='data:image/png;base64,AAAA' width='4' height='4'/></svg>", .ImageElement)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' transform='scale(2)'><rect width='4' height='4'/></svg>", .RootTransform)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' background-color='#fff'><rect width='4' height='4'/></svg>", .BackgroundColor)
+    et_expect_feature(q, "<!DOCTYPE svg [<!ENTITY x 'y'>]><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4'/></svg>", .Doctype)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><foreignObject><rect width='4' height='4'/></foreignObject></svg>", .ForeignObject)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' clip-path='url(#c)'/></svg>", .ClipPath)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' filter='url(#f)'/></svg>", .Filter)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' mask='url(#m)'/></svg>", .Mask)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' style='mix-blend-mode:multiply'/></svg>", .BlendMode)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' shape-rendering='crispEdges'/></svg>", .ShapeRendering)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' color-interpolation='linearRGB'/></svg>", .ColorInterpolation)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' paint-order='stroke'/></svg>", .PaintOrder)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' transform-origin='center'/></svg>", .TransformOrigin)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' fill='hsl(10, 20%, 30%)'/></svg>", .CssColorFunction)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' vector-effect='non-scaling-stroke' stroke='#000'/></svg>", .VectorEffect)
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='4' height='4' stroke-dashoffset='1'/></svg>", .StrokeDash)
+
+    let huge: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("huge.svg"),
+        image_bytes: .Some(Vec.filled<u8>(4_194_305u64, 120u8)),
+    }
+    let huge_ok: bool = match (try { let _ = to_pixmap(q, huge)?; false }) {
+        .Ok(v) => v,
+        .Err(e) => match e { .UnsupportedSvgFeature { feature } => feature == .TooLarge, _ => false },
+    }
+    assert huge_ok
+}
+
+test "nested SVG: malformed documents skip to background pixels with a notice" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4'")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'></svg><svg/>")
+    et_expect_svg_skip(q, "junk<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4' viewBox='0 0 4 4'/>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4' fill='&nbsp;'/>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><!-- bad -- comment --><rect width='4' height='4'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><g></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><g></h></svg>")
+    et_expect_svg_skip(q, "<![CDATA[x]]><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>")
+    et_expect_svg_skip(q, "data:image/svg+xml;base64,/w==")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><foo:rect width='4' height='4' fill='#00ff00'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect foo:width='4' width='4' height='4' fill='#00ff00'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><?xml version='1.0'?><rect width='4' height='4' fill='#00ff00'/></svg>")
+    et_expect_svg_skip(q, "<?xml version='1.0' bogus?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='&#xZZ;'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='&#;'/></svg>")
+    et_expect_svg_skip(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='&#12x;'/></svg>")
+}
+
+test "nested SVG: gzip-compressed SVG renders and malformed gzip skips with a notice" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let svgdoc: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='#2288cc'/><circle cx='8' cy='8' r='5' fill='#ffee33'/></svg>"
+    let raw: Vec<u8> = std.bytes.of_str(svgdoc)
+    let gz: Vec<u8> = std.compress.gzip.compress(raw.view_of())
+    let b64: str = std.enc.base64_str(gz.view_of(), std.enc.Base64.Standard)
+    let uri: str = "data:image/svg+xml;base64,${b64}"
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    let rep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+    assert rep.notices.len() == 0u64
+    let base: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("https://x.com/a.svg").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    let bp: Pixmap = to_pixmap(q, base) catch { _ => { assert false; return } }
+    assert !std.bytes.eq(rep.pixmap.pixels.view_of(), bp.pixels.view_of())
+    let gz2: Vec<u8> = std.compress.gzip.compress(std.bytes.of_str(svgdoc).view_of())
+    let lo: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("logo.svgz").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        image_bytes: .Some(gz2),
+        fit_width: .Some(127u64),
+    }
+    let lrep: PixmapReport = to_pixmap_report(q, lo) catch { _ => { assert false; return } }
+    assert lrep.notices.len() == 0u64
+    assert std.bytes.eq(lrep.pixmap.pixels.view_of(), rep.pixmap.pixels.view_of())
+    et_expect_svg_skip(q, "data:image/svg+xml;base64,H4s=")
+}
+
+test "nested SVG: supported shapes, gradients, use, comma viewBox and percent viewport render" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let base_uri: str = "https://x.com/a.svg"
+    let base: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(base_uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    let basep: Pixmap = to_pixmap(q, base) catch { _ => { assert false; return } }
+    let docs: Vec<str> = [
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='#2288cc'/><circle cx='32' cy='32' r='20' fill='#ffee33'/><path d='M12 52 L32 12 L52 52 Z' fill='#cc3344' fill-opacity='.7'/></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0,0,80,40' width='80' height='40'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#ff0000'/><stop offset='1' stop-color='#0000ff'/></linearGradient></defs><rect width='80' height='40' fill='url(#g)'/></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><defs><g id='p'><circle cx='24' cy='12' r='8' fill='#e91e63'/></g></defs><rect width='48' height='48' fill='#fff8e1'/><use href='#p'/><use href='#p' transform='rotate(180 24 24)'/></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><!-- ok --><desc>a &amp; b</desc><rect width='10' height='10' fill='rgb(10, 20, 30)'/></svg>",
+        "<?foo bar?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00'/></svg>",
+        "<svg viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00'/></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00' filter='none' clip-path='none' mask='none'/></svg>",
+    ]
+    for doc in docs {
+        let uri: str = et_svg_uri(doc)
+        let o: Options = Options {
+            svg: bqr.SvgOptions.default().with_image(uri).with_image_background_color(bqr.Color.from_owned("#ff0000")),
+            fit_width: .Some(127u64),
+        }
+        let rep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+        assert rep.notices.len() == 0u64
+        assert !std.bytes.eq(rep.pixmap.pixels.view_of(), basep.pixels.view_of())
+    }
+}
+
+priv fn et_ns_png() -> str {
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAACCAYAAABllJ3tAAAAGUlEQVR42mP4z8DwHwwZ/gMBkEDjMxBSAAB9/CPdwdmEgQAAAABJRU5ErkJggg=="
+}
+
+priv fn et_jpg1() -> str {
+    let s = ""
+    s.push("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoK")
+    s.push("CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIh")
+    s.push("MUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG")
+    s.push("x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAV")
+    s.push("YnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq")
+    s.push("8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5Hooor8fP9UD/2Q==")
+    s
+}
+
+priv fn et_cmyk_jpg() -> str {
+    let s = ""
+    s.push("/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/8AAFAgAQABABEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEB")
+    s.push("AQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVm")
+    s.push("Z2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwD8qq/Kqvyqr9U6KKKK9B8AfA/x")
+    s.push("H47khmEI0vTHwTe3gI3KdpzGnV8q2QeFOCNwrrvC3wv1vxMI5vJ+w2LYP2m4BG5Tg5RercHIPCnHWvoX4E/sN/Er43/Y9Q/s/wD4RXwvNsk/tnWUaPzYj5bbreH78uY5N6NhY22keYDRXunhj9jXw9JbMur69qd3")
+    s.push("cF8q9ksdugXAwCrCQk5zzkdRxxk93Y/AewjiIvNRup5d3DQKsSgemCG5685/Cvq/wr/wSm8E2enyJ4k8aa/q18ZSUm0qKCxiWPAwpR1mJbO47twGCBtGMkr0PQP2TPCmhWk9laab/bcd8Nstzq7I8sIxjCMqrsHJ")
+    s.push("OUG7PfhcerfC34ffDfw34a1m017Sl1W7umOJb6HzpTHswEiYAeU2dx3DacsvzfKNvA/Fr/gmrqmieJ9JtfhvDNrmg3sax3l5rt/AJbKXeQzttSP91sZSPLV3yr8fcBK8L+KP7Enj3wKj3uhwnxppIx+80yEi7T7g")
+    s.push("+a2yWOWY48svwhZtor558S/CDW9DzLaJ/a1qP4rdD5g6DmPk9Sfu54GTivL/AI2/8E7viV8LfMvvD0X/AAsHQ1x++0iBlvU/1Y+e0yzHLuwHlGT5ULNsHFFfPdcNXyzRRRRRRRRRXuPwe+Fy2U0GtaxDm7BD21q4")
+    s.push("/wBT6Ow/v+g/h69fu+7/AAn+DzacsOt65Bi9OHtrOQf6n0dx/f8AQfw9T833f0s/Yb/Yb/4Q3+z/AIjfEbT/APiofluNH0G5T/kHd1uJ1P8Ay36FUP8AquCf3mBEV9GaL1WvWPsPtX3TRXeaN2o+w+1FFd5ovVaP")
+    s.push("sPtRRXd6L0Wj7D7UUV4r+1l+xzbfHPS5fE/hWKGz8fWsQyhIjj1aNRgRSE4CygABJDxgBHO3a0fn3xQ+Ei+K7d9Q01Fi1mNeV4VblR0Vj2b0b8Dxgr8oftpfsW2nx20+bxZ4ThhsfiFaxAMhIji1iNRgRSE4CygA")
+    s.push("BJDxgBHO3a0ZX5g6jp13o+oXVhf2s1lfWsrQXFrcxmOWGRSVZHU4KsCCCDyCK+dJ4JbWeSGaN4Zo2KPHIpVlYHBBB6EHtX5Q6jp13o+oXVhf2s1jfWsrQXFrcxmOWGRSVZHU4KsCCCDyCKK3vh74eGv+IoRKm+0t")
+    s.push("yJZsjKtj7qngg5PY9QGruvgt4GPjbxnCJovM02xxc3O5cq2D8kZypB3N1U4yqvjpXvv7DfwJ/wCF3/HDT/7Qs/tHhfQNuqap5sW6KXa37m3bcjI3mSAZRsbo0mwciivprRei19afYfav2Qor3H4KfC3UPidq1wkd")
+    s.push("xBpGhabCbvV9dvmCWunWyglpJGJAzhWIXIztJJCqzL1fw6+Ft98RNXkghkjsNNtE8/UNUueILOEZJdicDOAcLkZweQAzDhPi98XtL+EegwXNzBNqutahL9l0jQ7MFrnUbgkBY0UAnGWXc2DjcAAzMqsV9o+Bpv2X")
+    s.push("/AmnG2h8c+AdYmfHmXeta/YXUr4LEcM+xMBsfIq5AGckZr6j8IeC/gf4PsWgTUvDOryv/rLrWL+2upGwWIwGO1cbsfIq5AGckZr4p8feMf2m/H+prdSeHfG+gwR58qy0DSL2ziTKqDkqu98lc/OzYLNtwDiitDxJ")
+    s.push("4k/Zq8SWiRf8J54A0mVPuXGla9Y2zrkgnIV9rfdx8ynGTjBOaPF/gv4H+MLFYH1LwzpEqZ8u60e/trWRclSchTtbO3Hzq2ATjBOaPAPjH9pvwBqb3Ufh3xvr0EmPNstf0i9vInwrAYLLvTBbPyMuSq7sgYorzzVP")
+    s.push("CUvha5tWjuoNV0i+iW603VrNw9vewMAyyIwJByCpwCeoIJBBPy58RfhbffDvV44JpI7/AE27Tz9P1S25gvITgh1IyM4IyuTjI5IKsftb4Q/F7S/i5oM9zbQTaVrWny/ZdX0O8BW5064BIaN1IBxlW2tgZ2kEKysq")
+    s.push("lb2i9VrlPsPtXd0V+bf/AAUp+Ax8BfEu08faTZ+XoXirIu/JixHBqKD587UCr5yYkGWZ3dbhjwK+av2iPAh8P+IotbtodtjqX+t2LhUnA5zhQBuHzckkkSGvyy/4KVfAn/hA/ifbePNKs/K0PxTn7X5MWI4NQQfP")
+    s.push("nagVfNTEgyzO7rcMeBRXh3wj037JbXkzEmSSUIcH5cKMjH/fR/IV6f8Asx+DG0bw9rV5Mxa5uLtYDtYGPZGgZSOAc5lcHPoPx+h/+Cavwmk+H3gTxpql7IX1PUtVjs28qQNAYYIVeNkG0MGLXMwbd/cXAHVivaNF")
+    s.push("6LXs/wBh9q+xqK/TLRvANn4A/wCCfHi+O1fzZ9X8FalrN1Nhl3yz2DsBgsQNqeXHxgHZuwCxr628O+Erbwj+zHq8cB3y3+hXWozyYI3PLbEjgk42rsXjAO3OASa/O7xj4+vPH/7dPh2S6TyoNI8WWOjWsOVbZFBe")
+    s.push("qpOQoJ3P5knOSN+3JCiivxdr4nr9RqKKKKK/dP4eeH4fEH7G/wAOllOx7Pwhpd7E/J2tHYxnpkdV3Lz03ZxxX2x4i8JW3i79mPSI5zslsNCtdRgkwTteK2BPAIzuXevOQN2cEgV+XPg7x9eeAP26fEUlqnmwav4s")
+    s.push("vtGuocqu+Ke9ZQclSRtfy5OME7NuQGNFcTovVa+SfsPtX6I0V4j/AMFGvCdn4j/ZN1vULmSdJtA1Cy1K1WJgFeRphakPkHK7LmQ4BB3BecAg+XftJ6BFefCq+upGdXsJ4biMIRgsXEWG46YlY8Y5A+lfMP8AwUe8")
+    s.push("K2niH9lvWb+5kmSbQr+z1G2WJgFeRphbEPkHK7LlzgYO4LzgEEr82PhDei4sbuJn3TJPvYY6KVAHt/Cfypn7I+tLrvg7W7aa4M+oW+oedIhUjbG8SKhHGOTFJwPTJ6jPK/8ABMf4gt4w+Fvi+xv9Se912z1z7VPE")
+    s.push("0ZURwS28SQkYATBa3m4XkFSSBuBJXtGi9Fr3b7D7V9kUV+mWjePrPx//AME+PF8lqnlT6R4K1LRrqHLNslgsHUHJUA7k8uTjIG/bklTX07pviGDxD+zbrJiXy5LHQrqwmjyTtaO2IHJAzldrcZxuxk4Nfnd4x8A3")
+    s.push("ngD9unw7HdP5sGr+LLHWbWbCrvinvVYjAYkbX8yPnBOzdgBhRX5h/smeJfhp4U+LSX3xTsIb7w/9hmjgN3Ztd28Fydu15YQDvXYJVHyPhnQ4GNy/A/ii31G60sppjlJ94LbX2MV9Ae3OD1HAP0r9HPiVYa/qXhow")
+    s.push("+HZmhvfORnEcoid4+chWOMHO09RwCM84JXMfHzV/BuvfGDxRf/D+y/s/wjPchrKARGJPuKJHSMnKI0gdlXjarKNqY2izocV3BpVsl8/mXSr85zk9eAT3IGAT/OtDwZa6rZ+F9Ph1qXz9TSPEzltx6naCe5C4BPOS")
+    s.push("DyepK/ZT4eeIIfD/AOxv8OmlG97zwhpdlEnI3NJYxjrg9F3Nz124zzX3fqXiGDw9+zboxlXzJL7QrWwhjyRuaS2APIBxhdzc4ztxkZFfmn4O8A3nj/8Abp8RR2r+VBpHiy+1m6mwrbIoL1mAwWBO5/Lj4yRv3YIU")
+    s.push("0VxOi9Vr5i+w+1fojRXjP/BRDxFp+ifsi+KLO9uPJudYurGxsU2M3nTLcxzlcgEL+6glbLYHy4zkgHyj9qC5ttL+DmqxTyeXLezW9vbrtJ3uJVkI4HHyRucnA4x1Ir5p/wCCiniCw0b9lTxLZ3lx5Nxq11ZWVkmx")
+    s.push("m82YXMc5XIBC/u4JWy2B8uM5IBK/Kf4Ya9/ZHiOO3kOLe9IiPs+fkPQnqSO33snpXhf7KXxBHg/4kRaTdNjTdf2Wb8Z2z5PkNwpJyzFMZA/e7iflr4m/4J3fG3/hVvxwi8PX0mzQ/GHl6bL8udl4GP2R+EZjl3eL")
+    s.push("AKr+/wBzHCCivpHRei192fYfav1vor3H4KfFLUPhjq1w8dvBq+halCbTV9CvlD2uo2zAho5FIIzhmAbBxuIIKsytv+D/ABHdeEL6V44o7ywukMN7p84DQ3URyCrA5HQnBwcZPUEg8J8XvhDpfxc0GC2uZ5tK1rT5")
+    s.push("ftWka5Zkrc6dcAgrIjAg4yq7lyM7QQVZVZSvtHwND+y/47043MPgbwDo8yY8y01rQLC1lTJYDlk2PkLn5GbAIzgnFezaAfhNr9sZV0Hw5YOv3ob/AE+3hdeSB1G1umflJxkZxXxT4+8HftN+ANTW1k8ReN9egkz5")
+    s.push("V7oGr3t5E+FUnIVt6YLY+dVyVbbkDNFaHiTw3+zV4btEl/4QPwBq0r/ct9K0GxuXbBAOSqbV+9n5mGcHGSMUa+fhNoFsJW0Hw5fu33YbDT7eZ25APQbV65+YjODjNHgHwd+034/1N7WPxF430GCPHm3uv6ve2cSZ")
+    s.push("ViMBm3vkrj5FbBZd2Ac0V55qni2XxTc2qx2sGlaRYxLa6bpNmgS3soFAVY0UAAYAUZAHQAAAADxnxh4juvF99E8kUdnYWqCGy0+ABYbWIYAVQMDoBk4GcDoAAPtb4Q/CHS/hHoM9tbTzarrWoS/atX1y8Ja51G4J")
+    s.push("JaR2JJxlm2rk43EkszMzFfP3wa+NPxB8aftOatoKyWt54Ige7G2KGMRxW0fywzxyg7nZn8oH5mH71yFAAK3Fuvhjrvw4tptA16x1DxMFUyQwXu+cuH2yhoc/LGDuw+0AgIQzBgW8f8G+Kv2hj+1xreieJfDV1afC")
+    s.push("9JbpYp5dMWOzjtgmbWWK66yTOfK3JvcjzJQY02HyyvHP+CoXxx/t3xTo/wALdOlzZaHs1PVfl+9eSRnyU+ZAR5cMhbKOVb7TgjdHXwn+2b8QBe+ILHwZaN+503bd3vHWd1/dryufljbOVYg+bgjK183f8FQvjb/b")
+    s.push("vi7Sfhhp8mbPRNmpap8v3rySP9ynzICNkMhbKsVb7RgjMdFfClfNdfC1FfQ3wi+JEXiYJpt+6xaug+Xstwo6lf8AaA6r+I4yF++f2af2i7X4rWsfh/XpIrXxfBGSpwETUUUZLoOgkAGWQdgWXjcE/Wb9i39tK0+O")
+    s.push("2nw+E/Fk0Nj8QrWIlXAEcWsRqMmWMDAWUAEvGOMAug27ljK930Xqte+/Yfavq+iu80btR9h9qKK7zReq0fYfaiiu70XotH2H2oorwf4q+P8AwH+xTa32qaHHLq3j3Wrdo9M0e6uN8VtCXyZZAuGEIZVA3Eu5j2qw")
+    s.push("/eOvzl8S9Z8G/srR3l7pKy6h4t1WFksdMuJ96W8RbJdwMERBlAG4lnKYUj52Hi37Y/7ath8AvB8FmwtdW8aXsZfTdI5AHVftNzg5WIHdgDBkYFVwAzxlfmv4i8QX/izxBqeuarP9q1TU7qW9u59ip5k0jl3baoCj")
+    s.push("LMTgAAZ4FfEOsatda9q17qd9L599ezvczy7Qu+R2LM2AABkknAAFfjH4j8QX/izxDqmuarcfatU1O6lvbufYqeZNI5d22qAoyzE4AAGeAKKz6qVn0U+CeS1njmhkeGaNg6SRsVZWByCCOhB71NZXtxpt5Bd2k8tr")
+    s.push("d28iywzwuUeN1OVZWHIIIBBHTFWNO1G70fULW/sLqaxvrWVZ7e6tpDHLDIpDK6MMFWBAII5BFFevfD39o/V/DUkNtrkP9tWC4XzgQtzGvyjOej4AY4bBJPL19H/CX9t7xN4SNtp/i63/AOEp0ldsf2rIjvokGxc7")
+    s.push("vuy4VXOHwzM3Mgr7A+BP/BSrxr4D+x6V48tv+E30NNkX27cItTgQeWud/wB2faiucSAO7vlpQKK988K/tT/D66tmlvNQutIdX2iG8s5GdhgHcPKDjHOOTng8dM/Q3h/9tP4Ua1ZPPeapfaDKshQW2oafI8jDAO8G")
+    s.push("ASLg5I5YHIPGME/V/hX/AIKPfBHxDp8lzf6zqfhiZZTGLTVdLmeV1AB3g24lTaSSOWDZU8YwSV10v7YXww0TTpLmLWbnVJo9u2zs7CYSyZIB2mRUTgHPLDgHGTgGfWf2zPhLpemzXNtrtzq8yY22dnp06yyZIB2m")
+    s.push("VUTgHJyw4Bxk4BseIP8Agop8DdG0i4vLPxLe69cR7dun6fpVyk8uWAO0zJHHwCWO5xwDjJwCV5f8Tf8AgoJrl8j2Pw+04aDb8f8AE11KNJro/cPyRfNGnIdTu8zIYEbDXhnxT/bw1XVt9n4D03+w7bj/AImeookt")
+    s.push("033D8sXzRpyHU7vMyCCNhr5p+Nv/AAVC1/XfM0/4YaT/AMI1ZnH/ABOdXjjnvW/1bfJD80UfIkQ7jLuVgRsIor5S1zX9T8T6pPqes6jd6tqU+3zby+naaaTaoVdzsSThQAMngADtXy5rGtah4h1GbUNVv7nU7+bH")
+    s.push("mXV5M0sr4AUbmYknAAAz2Ar4m8QeI9W8WavcarrmqXus6pcbfOvtQuHnnk2qFXc7kscKqgZPAAHaiqNU6z6K/9k=")
+    s
+}
+
+priv fn et_svg_doc(name: str) -> str {
+    if name == "symbol" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><defs><symbol id=\"s\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"#ff006e\"/></symbol></defs><use href=\"#s\" x=\"8\" y=\"8\" width=\"32\" height=\"32\"/><use href=\"#s\" x=\"28\" y=\"28\" width=\"28\" height=\"28\"/></svg>" }
+    if name == "use" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 64 64\">\n<defs><g id=\"petal\"><circle cx=\"0\" cy=\"-10\" r=\"6\" fill=\"#f72585\"/></g></defs>\n<g transform=\"translate(32 32)\"><use href=\"#petal\"/><use xlink:href=\"#petal\" transform=\"rotate(90)\"/><use href=\"#petal\" transform=\"rotate(180)\"/><use href=\"#petal\" transform=\"rotate(270)\"/></g>\n<circle cx=\"32\" cy=\"32\" r=\"6\" fill=\"#ffd60a\"/>\n</svg>" }
+    if name == "no_vb_none" { return "<svg xmlns='http://www.w3.org/2000/svg' width='none' height='none'><rect width='20' height='20' fill='#0f0'/></svg>" }
+    if name == "no_vb_rect" { return "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='100%'><rect width='20' height='20' fill='#0f0'/></svg>" }
+    if name == "percent_vb" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50%\" height=\"25%\" viewBox=\"0 0 80 40\"><rect width=\"80\" height=\"40\" fill=\"#3a86ff\"/><circle cx=\"40\" cy=\"20\" r=\"14\" fill=\"#ffbe0b\"/></svg>" }
+    if name == "negative_vb" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-10 -20 40 60\"><rect x=\"-10\" y=\"-20\" width=\"40\" height=\"60\" fill=\"#118ab2\"/><circle cx=\"10\" cy=\"10\" r=\"12\" fill=\"#ffd166\"/></svg>" }
+    if name == "preserve_slice" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\" preserveAspectRatio=\"xMinYMin slice\" width=\"64\" height=\"64\"><rect width=\"40\" height=\"20\" fill=\"#ef476f\"/><circle cx=\"20\" cy=\"10\" r=\"8\" fill=\"#ffd166\"/></svg>" }
+    if name == "preserve_none" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\" preserveAspectRatio=\"none\" width=\"64\" height=\"64\"><rect width=\"40\" height=\"20\" fill=\"#06d6a0\"/><circle cx=\"20\" cy=\"10\" r=\"8\" fill=\"#073b4c\"/></svg>" }
+    if name == "units" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1in\" height=\"0.5in\" viewBox=\"0 0 64 32\"><rect width=\"64\" height=\"32\" fill=\"#ff006e\"/><circle cx=\"32\" cy=\"16\" r=\"12\" fill=\"#8338ec\"/></svg>" }
+    if name == "shapes" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\">\n<rect x=\"4\" y=\"4\" width=\"56\" height=\"56\" rx=\"6\" fill=\"#f5f5f5\"/>\n<circle cx=\"22\" cy=\"22\" r=\"12\" fill=\"#e63946\"/>\n<ellipse cx=\"44\" cy=\"22\" rx=\"12\" ry=\"7\" fill=\"#457b9d\"/>\n<polygon points=\"20,52 32,30 46,52\" fill=\"#2a9d8f\"/>\n<polyline points=\"8,56 16,48 24,56 32,48\" fill=\"none\" stroke=\"#111\" stroke-width=\"2\"/>\n<line x1=\"36\" y1=\"36\" x2=\"58\" y2=\"58\" stroke=\"#000\" stroke-width=\"3\"/>\n</svg>" }
+    if name == "composite" { return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='#00ff0080'/><circle cx='32' cy='32' r='16' fill='#0000ff80'/></svg>" }
+    if name == "doctype" { return "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='#333'/></svg>" }
+    if name == "bad_charref" { return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" fill=\"&#x110000;\"/></svg>" }
+    if name == "filter_none" { return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='#0f0' filter='none' clip-path='none' mask='none' marker-end='none'/></svg>" }
+    ""
+}
+
+priv fn et_svg_golden(q: bqr.QrCode, name: str, fnv: u64) {
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_svg_uri(et_svg_doc(name)))
+            .with_image_background_color(bqr.Color.from_owned("#ffeecc")),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, o) catch { _ => { assert false; return } }, 127u64, 127u64, fnv)
+}
+
+test "golden pixels: nested SVG symbol/use viewport, DOCTYPE, no viewBox, char refs, transforms, units and composite" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    et_svg_golden(q, "symbol", 12885654412686064098u64)
+    et_svg_golden(q, "use", 2757979897878733467u64)
+    et_svg_golden(q, "no_vb_rect", 13506831094154903289u64)
+    et_svg_golden(q, "no_vb_none", 13506831094154903289u64)
+    et_svg_golden(q, "percent_vb", 13277815744422977874u64)
+    et_svg_golden(q, "negative_vb", 7468536229000100414u64)
+    et_svg_golden(q, "preserve_slice", 11634227764629455865u64)
+    et_svg_golden(q, "preserve_none", 2230080645279995678u64)
+    et_svg_golden(q, "units", 12471138365629680959u64)
+    et_svg_golden(q, "shapes", 8281518179252959002u64)
+    et_svg_golden(q, "composite", 2662641444546518444u64)
+    et_svg_golden(q, "doctype", 17842945941778657625u64)
+    et_svg_golden(q, "bad_charref", 17913673366695914204u64)
+    et_svg_golden(q, "filter_none", 13506831094154903289u64)
+    let empty: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_svg_uri("<svg xmlns='http://www.w3.org/2000/svg'/>"))
+            .with_image_background_color(bqr.Color.from_owned("#ff0000")),
+    }
+    let erep: PixmapReport = to_pixmap_report(q, empty) catch { _ => { assert false; return } }
+    assert erep.notices.len() == 0u64
+}
+
+test "golden pixels: JPEG data URI (tiny and fast_qr CMYK layout)" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let o1: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("data:image/jpeg;base64,${et_jpg1()}")
+            .with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(37u64),
+    }
+    et_pixmap(to_pixmap_report(q, o1) catch { _ => { assert false; return } }, 37u64, 37u64, 4192946216296706953u64)
+    let o2: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("data:image/jpeg;base64,${et_cmyk_jpg()}")
+            .with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, o2) catch { _ => { assert false; return } }, 127u64, 127u64, 9850420474374910914u64)
+}
+
+test "golden pixels: non-square logo centering and identity raster sampling" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let o1: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_png(et_ns_png()))
+            .with_image_background_color(bqr.Color.from_owned("#ff0000")),
+        fit_width: .Some(127u64),
+    }
+    et_pixmap(to_pixmap_report(q, o1) catch { _ => { assert false; return } }, 127u64, 127u64, 1167123536765917998u64)
+    let o2: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_png(et_test8_png()))
+            .with_image_background_color(bqr.Color.from_owned("#ff0000"))
+            .with_image_size(8.0f64),
+        fit_width: .Some(37u64),
+    }
+    et_pixmap(to_pixmap_report(q, o2) catch { _ => { assert false; return } }, 37u64, 37u64, 1838410023787934968u64)
+}
+
+test "data URI edges: base64 suffix case, outer spaces, XML href normalization and MIME controls" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let b64: str = et_test8_png()
+    let bg: u64 = 7206160924637624283u64
+    let suffix: Options = Options {
+        svg: bqr.SvgOptions.default().with_image("data:image/png;BASE64,${b64}").with_image_background_color(bqr.Color.from_owned("#ff0000")),
+    }
+    et_pixmap(to_pixmap_report(q, suffix) catch { _ => { assert false; return } }, 37u64, 37u64, 13973261386699232851u64)
+
+    let spaced_s = " data:image/png;base64,"
+    spaced_s.push(b64)
+    spaced_s.push(" ")
+    let spaced: Options = Options { svg: bqr.SvgOptions.default().with_image(move spaced_s).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    et_pixmap(to_pixmap_report(q, spaced) catch { _ => { assert false; return } }, 37u64, 37u64, 13973261386699232851u64)
+
+    let tab_s = "da"
+    tab_s.push_byte('\t')
+    tab_s.push("ta:data:image/png;base64,${b64}")
+    let tab: Options = Options { svg: bqr.SvgOptions.default().with_image(move tab_s).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    let trep: PixmapReport = to_pixmap_report(q, tab) catch { _ => { assert false; return } }
+    assert et_has_notice(trep.notices.view_of(), .NotAPath)
+    assert std.hash.fnv1a(trep.pixmap.pixels.view_of()) == bg
+
+    let ctrl_s = "data:image/png;base64,${b64}"
+    ctrl_s.push_byte(1u8)
+    let ctrl: Options = Options { svg: bqr.SvgOptions.default().with_image(move ctrl_s).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    let crep: PixmapReport = to_pixmap_report(q, ctrl) catch { _ => { assert false; return } }
+    assert crep.notices.len() > 0u64 && std.hash.fnv1a(crep.pixmap.pixels.view_of()) == bg
+
+    let mime_s = "data:image/p"
+    mime_s.push_byte(0x7fu8)
+    mime_s.push("ng;base64,${b64}")
+    let mime: Options = Options { svg: bqr.SvgOptions.default().with_image(move mime_s).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    let mrep: PixmapReport = to_pixmap_report(q, mime) catch { _ => { assert false; return } }
+    assert et_has_notice(mrep.notices.view_of(), .UnsupportedMediaType)
+    assert std.hash.fnv1a(mrep.pixmap.pixels.view_of()) == bg
+
+    let uni: Options = Options { svg: bqr.SvgOptions.default().with_image("data:image/pÿng;base64,${b64}").with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    let urep: PixmapReport = to_pixmap_report(q, uni) catch { _ => { assert false; return } }
+    assert et_has_notice(urep.notices.view_of(), .UnsupportedMediaType)
+    assert std.hash.fnv1a(urep.pixmap.pixels.view_of()) == bg
+}
+
+test "XML attributes: many attributes stay usable and duplicate detection is exact" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let attrs: str = ""
+    let i: u64 = 0u64
+    while i < 6000u64 {
+        attrs.push("a${i}=\"1\" ")
+        i += 1u64
+    }
+    let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00' ${attrs}/></svg>"
+    let o: Options = Options { svg: bqr.SvgOptions.default().with_image(et_svg_uri(doc)).with_image_background_color(bqr.Color.from_owned("#ff0000")) }
+    let rep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+    assert rep.notices.len() == 0u64
+    assert std.hash.fnv1a(rep.pixmap.pixels.view_of()) != 7206160924637624283u64
+    let dup_doc: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4' fill='#00ff00' ${attrs}a0=\"1\"/></svg>"
+    et_expect_svg_skip(q, dup_doc)
+}
+
+test "data-url parser handles tabs/newlines in the scheme directly" {
+    let a = "da"
+    a.push_byte('\t')
+    a.push("ta:image/png;base64,AAAA")
+    let p1: DataProc = emb_data_process(a)
+    assert p1.ok && p1.mime == MIME_PNG && p1.base64
+    let p2: DataProc = emb_data_process("data:\nimage/png;base64,AAAA")
+    assert p2.ok && p2.mime == MIME_PNG && p2.base64
+    let p3: DataProc = emb_data_process("da ta:image/png;base64,AAAA")
+    assert !p3.ok
+}
+
+
+test "image geometry: huge size with non-finite position skips picture and background" {
+    let q: bqr.QrCode = match et_qr(b"fast_qr bench", .Q, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let o: Options = Options {
+        svg: bqr.SvgOptions.default().with_image(et_uri_png(et_one_png()))
+            .with_image_background_color(bqr.Color.from_text("#ff0000"))
+            .with_image_size(1e30f64)
+            .with_image_position(std.f64.NAN, std.f64.INFINITY),
+        fit_width: .Some(127u64),
+    }
+    let rep: PixmapReport = to_pixmap_report(q, o) catch { _ => { assert false; return } }
+    assert rep.pixmap.width == 127u64 && rep.pixmap.height == 127u64
+    assert std.hash.fnv1a(rep.pixmap.pixels.view_of()) == 10413805928711630705u64
+    assert et_has_notice(rep.notices.view_of(), .InvalidSize)
+}

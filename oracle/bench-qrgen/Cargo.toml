@@ -1,0 +1,19 @@
+[package]
+name = "bench-qrgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "bench-qrgen"
+path = "src/main.rs"
+
+[dependencies]
+qrcode-generator = { version = "=6.1.2", default-features = false, features = ["qr"] }
+rqrr = "=0.9.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

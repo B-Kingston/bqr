@@ -1,0 +1,29 @@
+namespace bqr
+
+// Ported from qrcode 0.15.0 tests (MIT OR Apache-2.0), where fast_qr's tests lack the case.
+// Origin: qrcode 0.15.0 src/bits.rs (same test name, input and expected bytes).
+// qrcode's Bits::push_number is our BitWriter push_bits; the byte layout must be identical.
+
+priv fn pq_qr_bw_snapshot(w: BitWriter, mut buf: [u8; 64]) {
+    let cw = w
+    flush_bit_bytes(mut cw, mut buf)
+    if cw.nb > 0u64 {
+        buf[cw.pos] = (cw.acc << (8u64 - cw.nb)).to_u8()
+    }
+}
+
+test "test_push_number" {
+    let buf: [u8; 64] = [0; 64]
+    let w = BitWriter { acc: 0, nb: 0, pos: 0 }
+    push_bits(mut w, mut buf, 0b010, 3u64)
+    push_bits(mut w, mut buf, 0b110, 3u64)
+    push_bits(mut w, mut buf, 0b101, 3u64)
+    push_bits(mut w, mut buf, 0b001_1010, 7u64)
+    push_bits(mut w, mut buf, 0b1100, 4u64)
+    push_bits(mut w, mut buf, 0b1011_0110_1101, 12u64)
+    push_bits(mut w, mut buf, 0b01_1001_0001, 10u64)
+    push_bits(mut w, mut buf, 0b111_0010_1110_0011, 15u64)
+    pq_qr_bw_snapshot(w, mut buf)
+    let want: [u8; 8] = [90, 154, 203, 109, 100, 121, 113, 128]
+    for i in 0..8u64 { assert buf[i] == want[i] }
+}

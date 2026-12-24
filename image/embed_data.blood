@@ -1,0 +1,589 @@
+namespace bqr.image
+
+// Data URI, MIME, path extension, format sniffing and image-size parsing as
+// usvg 0.45.1 + data-url 0.3.2 + imagesize 0.13.0 do them.
+
+@derive(Copy, Eq)
+priv enum EmbKind {
+    Png
+    Jpeg
+    Gif
+    Webp
+    Svg
+}
+
+// MIME classes from data_url parse_header.
+priv const MIME_OTHER: u8 = 0u8
+priv const MIME_JPEG: u8 = 1u8
+priv const MIME_PNG: u8 = 2u8
+priv const MIME_GIF: u8 = 3u8
+priv const MIME_WEBP: u8 = 4u8
+priv const MIME_SVG: u8 = 5u8
+priv const MIME_TEXT: u8 = 6u8
+
+@derive(Copy)
+priv struct DataProc {
+    ok: bool
+    mime: u8
+    base64: bool
+    body_start: u64
+    body_end: u64
+}
+
+priv struct DataBytes {
+    ok: bool
+    too_large: bool
+    bad_base64: bool
+    bytes: Vec<u8>
+}
+
+priv fn emb_is_http_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+// The HTTP token code points table from data-url's mime.rs.
+priv fn emb_is_http_token(b: u8) -> bool {
+    if b >= '0' && b <= '9' { return true }
+    if b >= 'A' && b <= 'Z' { return true }
+    if b >= 'a' && b <= 'z' { return true }
+    b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*' || b == '+'
+        || b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~'
+}
+
+priv fn emb_hex_val(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_i32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_i32() + 10i32 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_i32() + 10i32 }
+    -1i32
+}
+
+// x as an ASCII lowercase byte.
+@inline
+priv fn emb_ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+// Parses data-url 0.3.2's parse_header into the MIME class used by
+// usvg's default data resolver. `start`/`end` is the trimmed header range.
+priv fn emb_parse_mime_header(href: str, start_in: u64, end_in: u64) -> u8 {
+    let start = start_in
+    let end = end_in
+    while start < end && emb_is_http_ws(href.byte(start)) { start += 1u64 }
+    while end > start && emb_is_http_ws(href.byte(end - 1u64)) { end -= 1u64 }
+    // A header starting with ';' gets "text/plain" prepended and the first ';'
+    // ends the subtype, so it always parses as text/plain.
+    let i = start
+    while i < end && (href.byte(i) == '\t' || href.byte(i) == '\n' || href.byte(i) == '\r') { i += 1u64 }
+    if i < end && href.byte(i) == ';' { return MIME_TEXT }
+    let out_type: [u8; 64] = [0; 64]
+    let out_sub: [u8; 64] = [0; 64]
+    let type_len: u64 = 0u64
+    let sub_len: u64 = 0u64
+    let type_valid = true
+    let sub_valid = true
+    let in_sub = false
+    let ended = false
+    let in_query = false
+    let type_over = false
+    let sub_over = false
+    i = start
+    while i < end && !ended {
+        let b = href.byte(i)
+        i += 1u64
+        if b == '\t' || b == '\n' || b == '\r' { continue }
+        // data-url percent-encodes C0/non-ASCII header bytes into token text, so they
+        // cannot be dropped: dropping one would accept a MIME the reference rejects.
+        if b <= 0x1Fu8 || b >= 0x7Fu8 { return MIME_OTHER }
+        if in_query && (b == ' ' || b == '"' || b == '<' || b == '>') { continue }
+        if b == '?' { in_query = true }
+        if b == '/' && !in_sub {
+            if type_len == 0u64 { type_valid = false }
+            in_sub = true
+            continue
+        }
+        if b == ';' {
+            if !in_sub { type_valid = false } else {
+                if sub_len == 0u64 { sub_valid = false }
+            }
+            ended = true
+            break
+        }
+        let lb = emb_ascii_lower(b)
+        if !in_sub {
+            if !emb_is_http_token(b) { type_valid = false }
+            if type_len < 64u64 {
+                out_type[type_len] = lb
+                type_len += 1u64
+            } else {
+                type_over = true
+            }
+        } else {
+            if !emb_is_http_token(b) { sub_valid = false }
+            if sub_len < 64u64 {
+                out_sub[sub_len] = lb
+                sub_len += 1u64
+            } else {
+                sub_over = true
+            }
+        }
+    }
+    if !in_sub { type_valid = false }
+    if !ended && in_sub && sub_len == 0u64 && !sub_over { sub_valid = false }
+    if !type_valid || !sub_valid || type_len == 0u64 || !in_sub || (sub_len == 0u64 && !sub_over) {
+        return MIME_TEXT
+    }
+    if type_over || sub_over { return MIME_OTHER }
+    if type_len == 5u64 && emb_eq_lit(out_type, 5u64, "image") {
+        if sub_len == 3u64 && emb_eq_lit(out_sub, 3u64, "jpg") { return MIME_JPEG }
+        if sub_len == 4u64 && emb_eq_lit(out_sub, 4u64, "jpeg") { return MIME_JPEG }
+        if sub_len == 3u64 && emb_eq_lit(out_sub, 3u64, "png") { return MIME_PNG }
+        if sub_len == 3u64 && emb_eq_lit(out_sub, 3u64, "gif") { return MIME_GIF }
+        if sub_len == 4u64 && emb_eq_lit(out_sub, 4u64, "webp") { return MIME_WEBP }
+        if sub_len == 7u64 && emb_eq_lit(out_sub, 7u64, "svg+xml") { return MIME_SVG }
+        return MIME_OTHER
+    }
+    if type_len == 4u64 && emb_eq_lit(out_type, 4u64, "text")
+        && sub_len == 5u64 && emb_eq_lit(out_sub, 5u64, "plain") {
+        return MIME_TEXT
+    }
+    MIME_OTHER
+}
+
+priv fn emb_eq_lit(buf: [u8; 64], len: u64, lit: str) -> bool {
+    if lit.len() != len { return false }
+    let i: u64 = 0u64
+    while i < len {
+        if buf[i] != lit.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Finds data-url's `;base64` suffix at the end of a trimmed header range,
+// returning the new end index (including `;`) when present. Scans backwards so
+// an 8 MiB MIME header allocates nothing here.
+priv fn emb_prev_unignored(href: str, p_in: u64, start: u64) -> Option<(u8, u64)> {
+    let p = p_in
+    while p > start {
+        p -= 1u64
+        let b = href.byte(p)
+        if b != '\t' && b != '\n' && b != '\r' { return .Some((b, p)) }
+    }
+    .None
+}
+
+priv fn emb_strip_base64_suffix(href: str, start: u64, end_in: u64) -> Option<u64> {
+    if end_in <= start { return .None }
+    let (b4, p4) = match emb_prev_unignored(href, end_in, start) { .Some(v) => v, .None => return .None }
+    if b4 != '4' { return .None }
+    let (b6, p6) = match emb_prev_unignored(href, p4, start) { .Some(v) => v, .None => return .None }
+    if b6 != '6' { return .None }
+    let (be, pe) = match emb_prev_unignored(href, p6, start) { .Some(v) => v, .None => return .None }
+    if emb_ascii_lower(be) != 'e' { return .None }
+    let (bs, ps) = match emb_prev_unignored(href, pe, start) { .Some(v) => v, .None => return .None }
+    if emb_ascii_lower(bs) != 's' { return .None }
+    let (ba, pa) = match emb_prev_unignored(href, ps, start) { .Some(v) => v, .None => return .None }
+    if emb_ascii_lower(ba) != 'a' { return .None }
+    let (bb, pb) = match emb_prev_unignored(href, pa, start) { .Some(v) => v, .None => return .None }
+    if emb_ascii_lower(bb) != 'b' { return .None }
+    let (bc0, pc0) = match emb_prev_unignored(href, pb, start) { .Some(v) => v, .None => return .None }
+    let bc = bc0
+    let pc = pc0
+    while bc == ' ' {
+        match emb_prev_unignored(href, pc, start) {
+            .Some(v) => { bc = v.0; pc = v.1 }
+            .None => return .None,
+        }
+    }
+    if bc != ';' { return .None }
+    .Some(pc + 1u64)
+}
+
+
+// XML 1.0 attribute normalization applied by usvg when it parses the generated
+// <image href="...">: tabs/newlines/CR become spaces; other C0 controls make the
+// attribute invalid (caller skips the picture with a notice).
+priv fn emb_xml_href(href: str) -> Option<str> {
+    let n: u64 = href.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = href.byte(i)
+        if b == '\t' || b == '\n' || b == '\r' {
+            out.push_byte(' ')
+        } else if b < 0x20u8 {
+            return .None
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    match (try { std.text.from_utf8(out)? }) {
+        .Ok(s) => .Some(s),
+        .Err(_) => .None,
+    }
+}
+
+// data_url::DataUrl::process for the href string. Failure (including a missing
+// comma) falls back to the default string resolver, as usvg does.
+priv fn emb_data_process(href: str) -> DataProc {
+    let fail: DataProc = DataProc { ok: false, mime: 0u8, base64: false, body_start: 0u64, body_end: 0u64 }
+    let n = href.len()
+    if n == 0u64 { return fail }
+    // Trim C0 control or space from both ends.
+    let lo = 0u64
+    while lo < n && href.byte(lo) <= 32u8 { lo += 1u64 }
+    let hi = n
+    while hi > lo && href.byte(hi - 1u64) <= 32u8 { hi -= 1u64 }
+    if lo >= hi { return fail }
+    // Match "data:" ignoring ASCII tabs/newlines anywhere before the colon.
+    let i = lo
+    let expected: [u8; 5] = [100u8, 97u8, 116u8, 97u8, 58u8]
+    let k: u64 = 0u64
+    while k < 5u64 {
+        while i < hi && (href.byte(i) == '\t' || href.byte(i) == '\n' || href.byte(i) == '\r') { i += 1u64 }
+        if i >= hi { return fail }
+        if emb_ascii_lower(href.byte(i)) != expected[k] { return fail }
+        i += 1u64
+        k += 1u64
+    }
+    let after_start = i
+    // after_colon is already trimmed at the end because hi trimmed the whole input.
+    // Find comma before '#'.
+    let comma = 0u64
+    let found = false
+    let scan = after_start
+    while scan < hi {
+        let b = href.byte(scan)
+        if b == ',' {
+            comma = scan
+            found = true
+            break
+        }
+        if b == '#' { break }
+        scan += 1u64
+    }
+    if !found { return fail }
+    // Parse header [after_start, comma).
+    let hstart = after_start
+    let hend = comma
+    while hstart < hend && (href.byte(hstart) == ' ' || href.byte(hstart) == '\t' || href.byte(hstart) == '\n' || href.byte(hstart) == '\r') { hstart += 1u64 }
+    while hend > hstart && (href.byte(hend - 1u64) == ' ' || href.byte(hend - 1u64) == '\t' || href.byte(hend - 1u64) == '\n' || href.byte(hend - 1u64) == '\r') { hend -= 1u64 }
+    let base64 = false
+    let mime_end = hend
+    match emb_strip_base64_suffix(href, hstart, hend) {
+        .Some(ne) => { base64 = true; mime_end = ne }
+        .None => {}
+    }
+    let mime = emb_parse_mime_header(href, hstart, mime_end)
+    DataProc { ok: true, mime, base64, body_start: comma + 1u64, body_end: hi }
+}
+
+priv fn emb_b64_val(b: u8) -> i32 {
+    if b >= 'A' && b <= 'Z' { return (b - 'A').to_i32() }
+    if b >= 'a' && b <= 'z' { return (b - 'a').to_i32() + 26i32 }
+    if b >= '0' && b <= '9' { return (b - '0').to_i32() + 52i32 }
+    if b == '+' { return 62i32 }
+    if b == '/' { return 63i32 }
+    -1i32
+}
+
+priv struct B64Out {
+    bytes: Vec<u8>
+    bit_buffer: u32
+    bit_len: u8
+    padding: u8
+    state: u8 // 0 ok, 1 bad base64, 2 too large
+}
+
+priv fn emb_b64_push(mut b: B64Out, data: [u8]) {
+    if b.state != 0u8 { return }
+    if data.len() > MAX_IMAGE_BYTES || b.bytes.len() > MAX_IMAGE_BYTES - data.len() {
+        b.state = 2u8
+        return
+    }
+    b.bytes.push_bytes(data)
+}
+
+priv fn emb_b64_feed(mut b: B64Out, byte: u8) {
+    if b.state != 0u8 { return }
+    let val = emb_b64_val(byte)
+    if val < 0i32 {
+        if byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == 12u8 {
+            return
+        }
+        if byte == '=' {
+            if b.padding < 255u8 { b.padding += 1u8 }
+            return
+        }
+        b.state = 1u8
+        return
+    }
+    if b.padding > 0u8 {
+        b.state = 1u8
+        return
+    }
+    b.bit_buffer = ((b.bit_buffer << 6u32) | val.to_u32()) & 0xFF_FFFFu32
+    if b.bit_len < 18u8 {
+        b.bit_len += 6u8
+    } else {
+        let one: [u8; 3] = [
+            ((b.bit_buffer >> 16u32) & 255u32).to_u8(),
+            ((b.bit_buffer >> 8u32) & 255u32).to_u8(),
+            (b.bit_buffer & 255u32).to_u8(),
+        ]
+        emb_b64_push(mut b, one)
+        b.bit_len = 0u8
+        b.bit_buffer = 0u32
+    }
+}
+
+priv fn emb_b64_finish(mut b: B64Out) {
+    if b.state != 0u8 { return }
+    let bl = b.bit_len
+    let pad = b.padding
+    if bl == 0u8 && pad == 0u8 {
+        return
+    }
+    if (bl == 12u8 && (pad == 2u8 || pad == 0u8)) {
+        let one: [u8; 1] = [((b.bit_buffer >> 4u32) & 255u32).to_u8()]
+        emb_b64_push(mut b, one)
+        return
+    }
+    if (bl == 18u8 && (pad == 1u8 || pad == 0u8)) {
+        let two: [u8; 2] = [
+            ((b.bit_buffer >> 10u32) & 255u32).to_u8(),
+            ((b.bit_buffer >> 2u32) & 255u32).to_u8(),
+        ]
+        emb_b64_push(mut b, two)
+        return
+    }
+    b.state = 1u8
+}
+
+priv fn emb_decode_data_body(href: str, proc: DataProc) -> DataBytes {
+    let failed: DataBytes = DataBytes { ok: false, too_large: false, bad_base64: false, bytes: Vec.new<u8>() }
+    if proc.body_start > proc.body_end || proc.body_end > href.len() { return failed }
+    if !proc.base64 {
+        let span: u64 = proc.body_end - proc.body_start
+        let cap: u64 = if span > MAX_IMAGE_BYTES { MAX_IMAGE_BYTES } else { span }
+        let out: Vec<u8> = Vec.with_capacity<u8>(cap)
+        let i = proc.body_start
+        let end = proc.body_end
+        let pos = i
+        while pos < end {
+            let b = href.byte(pos)
+            if b == '#' { break }
+            if b == '\t' || b == '\n' || b == '\r' {
+                pos += 1u64
+                continue
+            }
+            if b == '%' {
+                if pos + 2u64 < end {
+                    let h = emb_hex_val(href.byte(pos + 1u64))
+                    let l = emb_hex_val(href.byte(pos + 2u64))
+                    if h >= 0i32 && l >= 0i32 {
+                        if out.len() >= MAX_IMAGE_BYTES {
+                            return DataBytes { ok: false, too_large: true, bad_base64: false, bytes: Vec.new<u8>() }
+                        }
+                        out.push_byte((h * 16i32 + l).to_u8())
+                        pos += 3u64
+                        continue
+                    }
+                }
+                if out.len() >= MAX_IMAGE_BYTES {
+                    return DataBytes { ok: false, too_large: true, bad_base64: false, bytes: Vec.new<u8>() }
+                }
+                out.push_byte('%')
+                pos += 1u64
+                continue
+            }
+            if out.len() >= MAX_IMAGE_BYTES {
+                return DataBytes { ok: false, too_large: true, bad_base64: false, bytes: Vec.new<u8>() }
+            }
+            out.push_byte(b)
+            pos += 1u64
+        }
+        return DataBytes { ok: true, too_large: false, bad_base64: false, bytes: move out }
+    }
+    let span: u64 = proc.body_end - proc.body_start
+    let cap: u64 = span / 4u64 * 3u64 + 3u64
+    let cap2: u64 = if cap > MAX_IMAGE_BYTES { MAX_IMAGE_BYTES } else { cap }
+    let b = B64Out { bytes: Vec.with_capacity<u8>(cap2), bit_buffer: 0u32, bit_len: 0u8, padding: 0u8, state: 0u8 }
+    let pos = proc.body_start
+    let end = proc.body_end
+    while pos < end && b.state == 0u8 {
+        let byte = href.byte(pos)
+        if byte == '#' { break }
+        if byte == '\t' || byte == '\n' || byte == '\r' {
+            pos += 1u64
+            continue
+        }
+        if byte == '%' {
+            if pos + 2u64 < end {
+                let h = emb_hex_val(href.byte(pos + 1u64))
+                let l = emb_hex_val(href.byte(pos + 2u64))
+                if h >= 0i32 && l >= 0i32 {
+                    emb_b64_feed(mut b, (h * 16i32 + l).to_u8())
+                    pos += 3u64
+                    continue
+                }
+            }
+            emb_b64_feed(mut b, '%')
+            pos += 1u64
+            continue
+        }
+        emb_b64_feed(mut b, byte)
+        pos += 1u64
+    }
+    emb_b64_finish(mut b)
+    if b.state == 1u8 {
+        return DataBytes { ok: false, too_large: false, bad_base64: true, bytes: Vec.new<u8>() }
+    }
+    if b.state == 2u8 {
+        return DataBytes { ok: false, too_large: true, bad_base64: false, bytes: Vec.new<u8>() }
+    }
+    DataBytes { ok: true, too_large: false, bad_base64: false, bytes: move b.bytes }
+}
+
+// imagesize::formats::image_type header sniffing requires a 12-byte header.
+priv fn emb_magic_kind(data: [u8]) -> Option<EmbKind> {
+    let n = data.len()
+    if n < 12u64 { return .None }
+    if data[0] == 0xFFu8 && data[1] == 0xD8u8 && data[2] == 0xFFu8 {
+        return .Some(.Jpeg)
+    }
+    if data[0] == 0x89u8 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' {
+        return .Some(.Png)
+    }
+    if data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' {
+        return .Some(.Gif)
+    }
+    if data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+        && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P' {
+        return .Some(.Webp)
+    }
+    .None
+}
+
+priv fn emb_u16le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1u64].to_u32() << 8u32)
+}
+
+priv fn emb_u32be(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24u32) | (data[at + 1u64].to_u32() << 16u32)
+        | (data[at + 2u64].to_u32() << 8u32) | data[at + 3u64].to_u32()
+}
+
+// imagesize::blob_size for the four formats resvg decodes. Returns (width, height).
+priv fn emb_imagesize(data: [u8]) -> Option<(u32, u32)> {
+    let kind: EmbKind = match emb_magic_kind(data) {
+        .Some(k) => k,
+        .None => return .None,
+    }
+    let n = data.len()
+    if kind is .Png {
+        if n < 24u64 { return .None }
+        return .Some((emb_u32be(data, 16u64), emb_u32be(data, 20u64)))
+    }
+    if kind is .Gif {
+        if n < 12u64 { return .None }
+        return .Some((emb_u16le(data, 6u64), emb_u16le(data, 8u64)))
+    }
+    if kind is .Webp {
+        if n < 16u64 { return .None }
+        let tag = data[15]
+        if tag == ' ' {
+            if n < 30u64 { return .None }
+            return .Some((emb_u16le(data, 26u64), emb_u16le(data, 28u64)))
+        }
+        if tag == 'L' {
+            if n < 25u64 { return .None }
+            let dims = data[21].to_u32() | (data[22].to_u32() << 8u32)
+                | (data[23].to_u32() << 16u32) | (data[24].to_u32() << 24u32)
+            return .Some(((dims & 0x3FFFu32) + 1u32, ((dims >> 14u32) & 0x3FFFu32) + 1u32))
+        }
+        if tag == 'X' {
+            if n < 30u64 { return .None }
+            let w = data[24].to_u32() | (data[25].to_u32() << 8u32) | (data[26].to_u32() << 16u32)
+            let h = data[27].to_u32() | (data[28].to_u32() << 8u32) | (data[29].to_u32() << 16u32)
+            return .Some((w + 1u32, h + 1u32))
+        }
+        return .None
+    }
+    if kind is .Jpeg {
+        return emb_imagesize_jpeg(data)
+    }
+    .None
+}
+
+priv fn emb_is_sof(page: u8) -> bool {
+    (page >= 0xC0u8 && page <= 0xC3u8) || (page >= 0xC5u8 && page <= 0xC7u8)
+        || (page >= 0xC9u8 && page <= 0xCBu8) || (page >= 0xCDu8 && page <= 0xCFu8)
+}
+
+priv fn emb_imagesize_jpeg(data: [u8]) -> Option<(u32, u32)> {
+    let n = data.len()
+    if n < 12u64 { return .None }
+    let pos: i64 = 2i64
+    let depth: i32 = 0i32
+    let limit = 100000i64
+    let steps: i64 = 0i64
+    while steps < limit {
+        steps += 1i64
+        if pos < 0i64 || pos + 2i64 > n.to_i64() { return .None }
+        let m0 = data[pos.to_u64()]
+        let m1 = data[(pos + 1i64).to_u64()]
+        pos += 2i64
+        if m0 != 0xFFu8 { return .None }
+        if emb_is_sof(m1) {
+            if depth == 0i32 {
+                pos += 3i64
+                if pos < 0i64 || pos + 4i64 > n.to_i64() { return .None }
+                let h = emb_u16le_be(data, pos.to_u64())
+                let w = emb_u16le_be(data, (pos + 2i64).to_u64())
+                return .Some((w, h))
+            }
+        } else if m1 == 0xD8u8 {
+            depth += 1i32
+        } else if m1 == 0xD9u8 {
+            depth -= 1i32
+            if depth < 0i32 { return .None }
+        }
+        if pos + 2i64 > n.to_i64() { return .None }
+        let page_size = emb_u16le_be(data, pos.to_u64()).to_i64()
+        pos += 2i64
+        pos += page_size - 2i64
+    }
+    .None
+}
+
+priv fn emb_u16le_be(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 8u32) | data[at + 1u64].to_u32()
+}
+
+// Rust Path::extension on a UTF-8 path, compared lowercase to svg/svgz.
+priv fn emb_path_is_svg_ext(path: str) -> bool {
+    let n = path.len()
+    if n == 0u64 { return false }
+    let end = n
+    while end > 0u64 && path.byte(end - 1u64) == '/' { end -= 1u64 }
+    if end == 0u64 { return false }
+    let start = end
+    while start > 0u64 && path.byte(start - 1u64) != '/' { start -= 1u64 }
+    let name: str = path[start..end]
+    if name == "." || name == ".." { return false }
+    let dot = 0u64
+    let seen = false
+    let i = 0u64
+    while i < name.len() {
+        if name.byte(i) == '.' {
+            dot = i
+            seen = true
+        }
+        i += 1u64
+    }
+    if !seen || dot == 0u64 || dot + 1u64 >= name.len() { return false }
+    let ext: str = std.text.lower(name[dot + 1u64..name.len()])
+    ext == "svg" || ext == "svgz"
+}

@@ -1,0 +1,9 @@
+/// Terminal printing and file output for `bqr`: the parts that touch the outside world.
+Package {
+    name: "bqr.io"
+    src: "."
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "bqr", caps: [] }]
+}

@@ -1,0 +1,168 @@
+namespace bqr.image
+
+// Raster picture decoding through the `image` package, converted to the
+// premultiplied RGBA8 layout tiny-skia's raster pixmaps hold.
+
+priv struct EmbRaster {
+    w: u32
+    h: u32
+    pixels: Vec<u8>
+}
+
+@inline
+priv fn emb_premul_png(c: u8, a: u8) -> u8 {
+    let prod: u32 = c.to_u32() * a.to_u32() + 128u32
+    ((prod + (prod >> 8u32)) >> 8u32).to_u8()
+}
+
+@inline
+priv fn emb_premul_f64(c: u8, a: u8) -> u8 {
+    // resvg's rgba_to_pixmap: (c as f64 * (a as f64 / 255.0) + 0.5) as u8
+    let af: f64 = a.to_f64() / 255.0f64
+    let v: f64 = c.to_f64() * af + 0.5f64
+    if v <= 0.0f64 {
+        0u8
+    } else if v >= 255.0f64 {
+        255u8
+    } else {
+        v.to_i32().to_u8()
+    }
+}
+
+
+// Reads JPEG SOF component count and Adobe APP14 transform. zune-jpeg (resvg/
+// fast_qr) treats 4-component JPEGs with no Adobe marker or transform 0 as CMYK.
+priv fn emb_jpeg_is_cmyk(bytes: [u8]) -> bool {
+    let n: u64 = bytes.len()
+    if n < 4u64 { return false }
+    let pos: u64 = 2u64
+    let comps: u8 = 0u8
+    let has_adobe = false
+    let transform: u8 = 0u8
+    let steps: u64 = 0u64
+    while pos + 4u64 <= n && steps < 4096u64 {
+        steps += 1u64
+        if bytes[pos] != 0xFFu8 { pos += 1u64; continue }
+        let mp = pos + 1u64
+        if mp >= n { break }
+        let code: u8 = bytes[mp]
+        pos = mp + 1u64
+        if code == 0xD8u8 { continue }
+        if code == 0xD9u8 { break }
+        if code == 0x01u8 || (code >= 0xD0u8 && code <= 0xD7u8) { continue }
+        if pos + 2u64 > n { break }
+        let len: u64 = bytes[pos].to_u64() * 256u64 + bytes[pos + 1u64].to_u64()
+        if len < 2u64 || pos + len > n { break }
+        let payload: u64 = pos + 2u64
+        let plen: u64 = len - 2u64
+        if code == 0xEEu8 && plen >= 12u64
+            && bytes[payload] == 'A' && bytes[payload + 1u64] == 'd'
+            && bytes[payload + 2u64] == 'o' && bytes[payload + 3u64] == 'b'
+            && bytes[payload + 4u64] == 'e' {
+            has_adobe = true
+            transform = bytes[payload + 11u64]
+        }
+        if (code == 0xC0u8 || code == 0xC1u8 || code == 0xC2u8) && plen >= 6u64 {
+            comps = bytes[payload + 5u64]
+        }
+        if code == 0xDAu8 { break }
+        pos += len
+    }
+    if comps != 4u8 { return false }
+    !has_adobe || transform == 0u8
+}
+
+priv fn emb_decode_raster(bytes: [u8], kind: EmbKind) -> Option<EmbRaster> {
+    let caps: image.Caps = image.Caps { max_pixels: MAX_IMAGE_PIXELS, max_chunks: 4096u64 }
+    let img: image.Image = match (try { image.decode(bytes, caps)? }) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let w: u32 = img.w
+    let h: u32 = img.h
+    if w == 0u32 || h == 0u32 { return .None }
+    let count: u64 = w.to_u64() * h.to_u64()
+    if count > MAX_IMAGE_PIXELS { return .None }
+    if img.pixels.len() != count * 4u64 { return .None }
+    let src: [u8] = img.pixels.view_of()
+    let out: Vec<u8> = Vec.with_capacity<u8>(count * 4u64)
+    let n: u64 = count * 4u64
+    let i: u64 = 0u64
+    if kind is .Jpeg {
+        if emb_jpeg_is_cmyk(bytes) {
+            // resvg's zune-jpeg asks CMYK for RGBA, but color_convert_cymk_to_rgb::<4>
+            // writes 3-byte RGB triplets into each 4*width row (leaving the tail zero).
+            // The decoded premultiplied Pixmap is that raw row layout, so reproduce it
+            // from the equal libjpeg-turbo/Pillow RGB triplets that image.decode gave
+            // (the CMYK golden fixture covers this row layout and rounding).
+            let row_bytes: u64 = w.to_u64() * 4u64
+            let out_bytes: Vec<u8> = Vec.filled<u8>(count * 4u64, 0u8)
+            let y: u64 = 0u64
+            while y < h.to_u64() {
+                let rx: u64 = 0u64
+                let limit: u64 = w.to_u64()
+                while rx < limit {
+                    let src_at: u64 = (y * w.to_u64() + rx) * 4u64
+                    let dst_at: u64 = y * row_bytes + rx * 3u64
+                    out_bytes[dst_at] = src[src_at]
+                    out_bytes[dst_at + 1u64] = src[src_at + 1u64]
+                    out_bytes[dst_at + 2u64] = src[src_at + 2u64]
+                    rx += 1u64
+                }
+                y += 1u64
+            }
+            return .Some(EmbRaster { w, h, pixels: move out_bytes })
+        }
+        // Non-CMYK zune-jpeg output is opaque RGBA, stored directly by resvg.
+        // image.decode follows libjpeg-turbo/Pillow; zune-jpeg's chroma upsampling
+        // and rounding can differ, as covered by the JPEG golden tests.
+        out.push_bytes(src)
+        return .Some(EmbRaster { w, h, pixels: move out })
+    }
+    if kind is .Png {
+        while i < n {
+            let a: u8 = src[i + 3u64]
+            if a == 255u8 {
+                out.push_byte(src[i])
+                out.push_byte(src[i + 1u64])
+                out.push_byte(src[i + 2u64])
+                out.push_byte(255u8)
+            } else if a == 0u8 {
+                out.push_byte(0u8)
+                out.push_byte(0u8)
+                out.push_byte(0u8)
+                out.push_byte(0u8)
+            } else {
+                out.push_byte(emb_premul_png(src[i], a))
+                out.push_byte(emb_premul_png(src[i + 1u64], a))
+                out.push_byte(emb_premul_png(src[i + 2u64], a))
+                out.push_byte(a)
+            }
+            i += 4u64
+        }
+        return .Some(EmbRaster { w, h, pixels: move out })
+    }
+    // GIF (gif crate RGBA converter) and WebP (image-webp rgba/rgb) both use
+    // resvg's f64 premultiply helper.
+    while i < n {
+        let a: u8 = src[i + 3u64]
+        if a == 255u8 {
+            out.push_byte(src[i])
+            out.push_byte(src[i + 1u64])
+            out.push_byte(src[i + 2u64])
+            out.push_byte(255u8)
+        } else if a == 0u8 {
+            out.push_byte(0u8)
+            out.push_byte(0u8)
+            out.push_byte(0u8)
+            out.push_byte(0u8)
+        } else {
+            out.push_byte(emb_premul_f64(src[i], a))
+            out.push_byte(emb_premul_f64(src[i + 1u64], a))
+            out.push_byte(emb_premul_f64(src[i + 2u64], a))
+            out.push_byte(a)
+        }
+        i += 4u64
+    }
+    .Some(EmbRaster { w, h, pixels: move out })
+}

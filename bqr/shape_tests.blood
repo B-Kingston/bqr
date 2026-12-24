@@ -1,0 +1,53 @@
+namespace bqr
+
+priv fn shape_test_custom(y: u64, x: u64, _m: Module) -> str {
+    let out: str = "M"
+    std.text.push_u64(mut out, x)
+    out.push(",")
+    std.text.push_u64(mut out, y)
+    out.push("h1v1h-1")
+    out
+}
+
+test "Shape.from_text parses case-insensitively and unknown is Square" {
+    assert Shape.from_text("square") is .Square
+    assert Shape.from_text("SQUARE") is .Square
+    assert Shape.from_text("Circle") is .Circle
+    assert Shape.from_text("rounded_square") is .RoundedSquare
+    assert Shape.from_text("ROUNDED_SQUARE") is .RoundedSquare
+    assert Shape.from_text("vertical") is .Vertical
+    assert Shape.from_text("Horizontal") is .Horizontal
+    assert Shape.from_text("diamond") is .Diamond
+    assert Shape.from_text("unknown") is .Square
+    assert Shape.from_text("") is .Square
+}
+
+test "Shape.name returns fast_qr names" {
+    assert Shape.name(.Square) == "square"
+    assert Shape.name(.Circle) == "circle"
+    assert Shape.name(.RoundedSquare) == "rounded_square"
+    assert Shape.name(.Vertical) == "vertical"
+    assert Shape.name(.Horizontal) == "horizontal"
+    assert Shape.name(.Diamond) == "diamond"
+    let f: fn(u64, u64, Module) -> str = shape_test_custom
+    assert Shape.name(Shape.Command(f)) == "command"
+}
+
+test "ASCII shape parsing rejects Unicode case mapping like CİRCLE" {
+    // Rust's to_lowercase maps U+0130 to i + combining dot, so fast_qr treats
+    // "CİRCLE" as Square; simple Unicode lowering in Blood would differ.
+    assert Shape.from_text("CİRCLE") is .Square
+    assert Shape.from_text("CIRCLE") is .Circle
+    assert Shape.from_text("DİAMOND") is .Square
+    assert Shape.from_text("VERTİCAL") is .Square
+}
+
+test "ImageBackgroundShape parsing and names" {
+    assert ImageBackgroundShape.from_text("square") is .Square
+    assert ImageBackgroundShape.from_text("circle") is .Circle
+    assert ImageBackgroundShape.from_text("Rounded_Square") is .RoundedSquare
+    assert ImageBackgroundShape.from_text("bogus") is .Square
+    assert ImageBackgroundShape.name(.Square) == "square"
+    assert ImageBackgroundShape.name(.Circle) == "circle"
+    assert ImageBackgroundShape.name(.RoundedSquare) == "rounded_square"
+}

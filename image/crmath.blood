@@ -1,0 +1,156 @@
+namespace bqr.image
+
+// Correctly-rounded f64 cos and acos for tiny-skia's cubic root solver.
+// glibc's libm returns the correctly-rounded result on the range we use;
+// these use double-double arithmetic so the final f64 rounding matches.
+
+@derive(Copy)
+priv struct DD {
+    hi: f64
+    lo: f64
+}
+
+priv const DD_INV_PI_HALF: f64 = 0.6366197723675814f64
+priv const DD_PI_F64: f64 = 3.141592653589793f64
+
+@inline
+priv fn dd_from(x: f64) -> DD { DD { hi: x, lo: 0.0f64 } }
+
+@inline
+priv fn dd_to(a: DD) -> f64 { a.hi + a.lo }
+
+@inline
+priv fn dd_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s: f64 = a + b
+    let bb: f64 = s - a
+    let e: f64 = (a - (s - bb)) + (b - bb)
+    (s, e)
+}
+
+@inline
+priv fn dd_two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p: f64 = a * b
+    let ca: f64 = 134217729.0f64 * a
+    let ahi: f64 = ca - (ca - a)
+    let alo: f64 = a - ahi
+    let cb: f64 = 134217729.0f64 * b
+    let bhi: f64 = cb - (cb - b)
+    let blo: f64 = b - bhi
+    let e: f64 = ((ahi * bhi - p) + ahi * blo + alo * bhi) + alo * blo
+    (p, e)
+}
+
+@inline
+priv fn dd_add(a: DD, b: DD) -> DD {
+    let (s, e) = dd_two_sum(a.hi, b.hi)
+    let t: f64 = e + a.lo + b.lo
+    let (hi, lo) = dd_two_sum(s, t)
+    DD { hi, lo }
+}
+
+@inline
+priv fn dd_neg(a: DD) -> DD { DD { hi: -a.hi, lo: -a.lo } }
+
+@inline
+priv fn dd_sub(a: DD, b: DD) -> DD { dd_add(a, dd_neg(b)) }
+
+@inline
+priv fn dd_mul_d(a: DD, b: f64) -> DD {
+    let (p, e) = dd_two_prod(a.hi, b)
+    let t: f64 = e + a.lo * b
+    let (hi, lo) = dd_two_sum(p, t)
+    DD { hi, lo }
+}
+
+@inline
+priv fn dd_mul(a: DD, b: DD) -> DD {
+    let (p, e) = dd_two_prod(a.hi, b.hi)
+    let t: f64 = e + a.hi * b.lo + a.lo * b.hi
+    let (hi, lo) = dd_two_sum(p, t)
+    DD { hi, lo }
+}
+
+@inline
+priv fn dd_pi_half() -> DD {
+    DD { hi: 1.5707963267948966f64, lo: 6.123233995736766e-17f64 }
+}
+
+// Returns (sin(x), cos(x)) as double-double for |x| <= ~1e6.
+priv fn dd_sin_cos(x: f64) -> (DD, DD) {
+    let qf: f64 = std.f64.round(x * DD_INV_PI_HALF)
+    let q: i64 = qf.to_i64()
+    let r: DD = dd_sub(dd_from(x), dd_mul_d(dd_pi_half(), qf))
+    let z: DD = dd_mul(r, r)
+
+    let sin_c: [DD; 13] = [
+        DD { hi: 1.0f64, lo: 0.0f64 },
+        DD { hi: -0.16666666666666666f64, lo: -9.25185853854297e-18f64 },
+        DD { hi: 0.008333333333333333f64, lo: 1.1564823173178714e-19f64 },
+        DD { hi: -0.0001984126984126984f64, lo: -1.7209558293420705e-22f64 },
+        DD { hi: 2.7557319223985893e-06f64, lo: -1.858393274046472e-22f64 },
+        DD { hi: -2.505210838544172e-08f64, lo: 1.448814070935912e-24f64 },
+        DD { hi: 1.6059043836821613e-10f64, lo: 1.2585294588752098e-26f64 },
+        DD { hi: -7.647163731819816e-13f64, lo: -7.03872877733453e-30f64 },
+        DD { hi: 2.8114572543455206e-15f64, lo: 1.6508842730861433e-31f64 },
+        DD { hi: -8.22063524662433e-18f64, lo: -2.2141894119604265e-34f64 },
+        DD { hi: 1.9572941063391263e-20f64, lo: -1.3643503830087908e-36f64 },
+        DD { hi: -3.868170170630684e-23f64, lo: 8.843177655482344e-40f64 },
+        DD { hi: 6.446950284384474e-26f64, lo: -1.9330404233703465e-42f64 },
+    ]
+    let cos_c: [DD; 13] = [
+        DD { hi: 1.0f64, lo: 0.0f64 },
+        DD { hi: -0.5f64, lo: 0.0f64 },
+        DD { hi: 0.041666666666666664f64, lo: 2.3129646346357427e-18f64 },
+        DD { hi: -0.001388888888888889f64, lo: 5.300543954373577e-20f64 },
+        DD { hi: 2.48015873015873e-05f64, lo: 2.1511947866775882e-23f64 },
+        DD { hi: -2.755731922398589e-07f64, lo: -2.3767714622250297e-23f64 },
+        DD { hi: 2.08767569878681e-09f64, lo: -1.20734505911326e-25f64 },
+        DD { hi: -1.1470745597729725e-11f64, lo: -2.0655512752830745e-28f64 },
+        DD { hi: 4.779477332387385e-14f64, lo: 4.399205485834081e-31f64 },
+        DD { hi: -1.5619206968586225e-16f64, lo: -1.1910679660273754e-32f64 },
+        DD { hi: 4.110317623312165e-19f64, lo: 1.4412973378659527e-36f64 },
+        DD { hi: -8.896791392450574e-22f64, lo: 7.911402614872376e-38f64 },
+        DD { hi: 1.6117375710961184e-24f64, lo: -3.6846573564509766e-41f64 },
+    ]
+
+    let sp: DD = sin_c[12]
+    let i: u64 = 12u64
+    while i > 0u64 {
+        i -= 1u64
+        sp = dd_add(sin_c[i], dd_mul(z, sp))
+    }
+    let sin_r: DD = dd_mul(r, sp)
+
+    let cp: DD = cos_c[12]
+    let j: u64 = 12u64
+    while j > 0u64 {
+        j -= 1u64
+        cp = dd_add(cos_c[j], dd_mul(z, cp))
+    }
+
+    // quadrant q mod 4
+    let m: i64 = q - (q / 4i64) * 4i64
+    let k: u64 = if m < 0i64 { (m + 4i64).to_u64() } else { m.to_u64() }
+    if k == 0u64 { return (sin_r, cp) }
+    if k == 1u64 { return (cp, dd_neg(sin_r)) }
+    if k == 2u64 { return (dd_neg(sin_r), dd_neg(cp)) }
+    (dd_neg(cp), sin_r)
+}
+
+priv fn cr_cos(x: f64) -> f64 {
+    let sc: (DD, DD) = dd_sin_cos(x)
+    dd_to(sc.1)
+}
+
+priv fn cr_acos(x: f64) -> f64 {
+    if x == 1.0f64 { return 0.0f64 }
+    if x == -1.0f64 { return DD_PI_F64 }
+    if x > 1.0f64 || x < -1.0f64 { return std.f64.NAN }
+    let theta0: f64 = std.f64.acos(x)
+    let sc: (DD, DD) = dd_sin_cos(theta0)
+    let f: f64 = dd_to(dd_sub(sc.1, dd_from(x)))
+    let s: f64 = dd_to(sc.0)
+    let corr: f64 = f / s
+    let th: DD = dd_add(dd_from(theta0), dd_from(corr))
+    dd_to(th)
+}

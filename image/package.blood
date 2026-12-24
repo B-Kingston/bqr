@@ -1,0 +1,18 @@
+/// PNG and pixmap output for QR codes, matching fast_qr 0.15.0's ImageBuilder, which draws
+/// embedded PNG, JPEG, GIF, WebP and nested SVG pictures through resvg/usvg by default.
+/// Data URIs and SVG declarations decode in-package; fast_qr's resvg may also read local file
+/// hrefs, whereas bqr.image never touches the filesystem (callers supply bytes via
+/// Options.with_image_bytes / with_image_file, e.g. bqr.io.read_image_file). Broken/missing
+/// pictures draw the background rect with a notice; unsupported SVG features fail typed.
+/// Custom bqr.Shape.Command layers fail with Error.UnsupportedShape (use bqr.to_svg).
+/// JPEG note: CMYK JPEGs reproduce fast_qr's zune-jpeg row layout; other JPEGs decode
+/// with libjpeg-turbo/Pillow rounding while fast_qr uses zune-jpeg, so pixels can differ.
+/// The golden JPEG tests cover our decoder output. Logo sizing: `image_size` sets the
+/// logo width in modules; test decoding when choosing a size, especially at low ECL.
+Package {
+    name: "bqr.image"
+    src: "."
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "bqr", caps: [] }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
+}

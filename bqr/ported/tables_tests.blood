@@ -1,0 +1,224 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/tables.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names, inputs and expected values; hardcode/Version helpers map to our
+// internal tables and functions (total_codewords, group_parts, ecc_len, ...).
+
+priv fn pq_tbl_version(v: u64) -> Version { Version.from_number(v) ?? .V01 }
+
+priv fn pq_tbl_raw_data_modules(v: u64) -> u64 {
+    let result: u64 = (16u64 * v + 128u64) * v + 64u64
+    if v >= 2u64 {
+        let num_align: u64 = v / 7u64 + 2u64
+        result -= (25u64 * num_align - 10u64) * num_align - 55u64
+        if v >= 7u64 { result -= 36u64 }
+    }
+    result
+}
+
+test "total_codewords_and_remainder_bits_match_geometry" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: u64 = vi + 1u64
+        let size: u64 = VERSION_SIZES[vi]
+        assert size == 17u64 + 4u64 * v
+        assert total_codewords(vi) == pq_tbl_raw_data_modules(v) / 8u64
+        // fast_qr checks version.missing_bits(); our geometry derives it in placement.
+        assert pq_tbl_raw_data_modules(v) % 8u64 <= 7u64
+        vi += 1u64
+    }
+}
+
+test "block_structure_adds_up" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        for ei in 0..4u64 {
+            let (c1, s1, c2, s2) = group_parts(vi, ei)
+            let ec_per_block: u64 = ecc_len(vi, ei)
+            let blocks: u64 = c1 + c2
+            let data: u64 = c1 * s1 + c2 * s2
+            assert data == data_codewords(vi, ei)
+            assert data + blocks * ec_per_block == total_codewords(vi)
+            if c2 > 0u64 { assert s2 == s1 + 1u64 }
+        }
+        vi += 1u64
+    }
+}
+
+test "ec_levels_are_ordered" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let d0 = data_codewords(vi, 0u64)
+        let d1 = data_codewords(vi, 1u64)
+        let d2 = data_codewords(vi, 2u64)
+        let d3 = data_codewords(vi, 3u64)
+        assert d0 > d1 && d1 > d2 && d2 > d3
+        vi += 1u64
+    }
+}
+
+priv fn pq_tbl_gf_mul(a_in: u8, b_in: u8) -> u8 {
+    let a = a_in
+    let b = b_in
+    let r: u8 = 0u8
+    while b != 0u8 {
+        if (b & 1u8) != 0u8 { r = r ^ a }
+        let carry: bool = (a & 0x80u8) != 0u8
+        a = a << 1u8
+        if carry { a = a ^ 0x1Du8 }
+        b = b >> 1u8
+    }
+    r
+}
+
+test "generator_polynomials_match_definition" {
+    // g(x) = (x - a^0)(x - a^1)...(x - a^(n-1)); compare decimal coefficients.
+    let exp: [u8; 255] = [0; 255]
+    let x: u8 = 1u8
+    for i in 0..255u64 {
+        exp[i] = x
+        x = pq_tbl_gf_mul(x, 2u8)
+    }
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        for ei in 0..4u64 {
+            let deg: u64 = ecc_len(vi, ei)
+            let g = Vec.with_capacity<u8>(deg + 1u64)
+            g.push(1u8)
+            for r in 0..deg {
+                let root = exp[r]
+                let next = Vec.filled(g.len() + 1u64, 0u8)
+                for j in 0..g.len() {
+                    next[j] = next[j] ^ g[j]
+                    next[j + 1u64] = next[j + 1u64] ^ pq_tbl_gf_mul(g[j], root)
+                }
+                g.clear()
+                for j in 0..next.len() { g.push(next[j]) }
+            }
+            let gen = generator_poly(deg)
+            assert g.len() == deg + 1u64
+            for j in 0..g.len() { assert gen[j] == g[j] }
+        }
+        vi += 1u64
+    }
+}
+
+priv fn pq_tbl_bch_remainder(data: u64, data_bits: u64, generator: u64, gen_degree: u64) -> u64 {
+    let rem: u64 = data << gen_degree
+    let i: u64 = data_bits
+    while true {
+        i -= 1u64
+        if (rem & (1u64 << (i + gen_degree))) != 0u64 {
+            rem = rem ^ (generator << i)
+        }
+        if i == 0u64 { break }
+    }
+    rem
+}
+
+test "version_information_is_bch_18_6" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: u64 = vi + 1u64
+        let expected: u64 = if v < 7u64 { 0u64 } else { (v << 12u64) | pq_tbl_bch_remainder(v, 6u64, 0x1F25u64, 12u64) }
+        assert VERSION_BITS[vi] == expected
+        vi += 1u64
+    }
+}
+
+test "format_information_is_bch_15_5_masked" {
+    let ecl_bits: [u64; 4] = [1u64, 0u64, 3u64, 2u64]
+    let vi: u64 = 0u64
+    while vi < 4u64 {
+        for m in 0..8u64 {
+            let data: u64 = (ecl_bits[vi] << 3u64) | m
+            let expected: u64 = ((data << 10u64) | pq_tbl_bch_remainder(data, 5u64, 0x537u64, 10u64)) ^ 0x5412u64
+            assert FORMAT_WORDS[vi][m] == expected
+        }
+        vi += 1u64
+    }
+}
+
+test "alignment_pattern_positions" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: u64 = vi + 1u64
+        let size: u64 = VERSION_SIZES[vi]
+        let expected = Vec.with_capacity<u64>(8)
+        if v != 1u64 {
+            let num_align: u64 = v / 7u64 + 2u64
+            let step: u64 = (v * 8u64 + num_align * 3u64 + 5u64) / (num_align * 4u64 - 4u64) * 2u64
+            let rev = Vec.with_capacity<u64>(num_align)
+            for i in 0..num_align - 1u64 { rev.push(size - 7u64 - i * step) }
+            rev.push(6u64)
+            for i in 0..rev.len() { expected.push(rev[rev.len() - 1u64 - i]) }
+        }
+        let count = ALIGN_COUNTS[vi]
+        let base = ALIGN_OFFSETS[vi]
+        assert count == expected.len()
+        for i in 0..count { assert ALIGN_CENTERS[base + i] == expected[i] }
+        vi += 1u64
+    }
+}
+
+priv fn pq_tbl_payload_bits(mode: Mode, len: u64) -> u64 {
+    match mode {
+        .Numeric => 10u64 * (len / 3u64) + [0u64, 4u64, 7u64][len % 3u64],
+        .Alphanumeric => 11u64 * (len / 2u64) + 6u64 * (len % 2u64),
+        .Byte => 8u64 * len,
+    }
+}
+
+priv fn pq_tbl_capacity(mode: Mode, ecl: Ecl, version: Version) -> u64 {
+    let vi = version_index(version)
+    let ei = ecl_index(ecl)
+    let available = data_codewords(vi, ei) * 8u64 - 4u64 - cci_bits(vi, mode)
+    let len: u64 = 0u64
+    while pq_tbl_payload_bits(mode, len + 1u64) <= available { len += 1u64 }
+    len
+}
+
+test "cci_bits_match_table_3" {
+    let vi: u64 = 0u64
+    while vi < 40u64 {
+        let v: u64 = vi + 1u64
+        let range: u64 = (if v >= 10u64 { 1u64 } else { 0u64 }) + (if v >= 27u64 { 1u64 } else { 0u64 })
+        assert cci_bits(vi, .Numeric) == [10u64, 12u64, 14u64][range]
+        assert cci_bits(vi, .Alphanumeric) == [9u64, 11u64, 13u64][range]
+        assert cci_bits(vi, .Byte) == [8u64, 16u64, 16u64][range]
+        vi += 1u64
+    }
+}
+
+test "version_selection_matches_capacity" {
+    let modes: [Mode; 3] = [.Numeric, .Alphanumeric, .Byte]
+    let ecls: [Ecl; 4] = [.L, .M, .Q, .H]
+    for mi in 0..3u64 {
+        let mode = modes[mi]
+        for ei in 0..4u64 {
+            let ecl = ecls[ei]
+            let min_len: u64 = 0u64
+            let vi: u64 = 0u64
+            while vi < 40u64 {
+                let v: u64 = vi + 1u64
+                let version = pq_tbl_version(v)
+                let cap = pq_tbl_capacity(mode, ecl, version)
+                let lens: [u64; 3] = [min_len, (min_len + cap) / 2u64, cap]
+                for k in 0..3u64 {
+                    assert smallest_version(mode, ecl, lens[k]) == .Some(version)
+                }
+                min_len = cap + 1u64
+                vi += 1u64
+            }
+            assert smallest_version(mode, ecl, min_len) is .None
+        }
+    }
+}
+
+test "largest_capacities_match_published_values" {
+    // https://en.wikipedia.org/wiki/QR_code#Information_capacity (version 40-L)
+    assert pq_tbl_capacity(.Numeric, .L, .V40) == 7089u64
+    assert pq_tbl_capacity(.Alphanumeric, .L, .V40) == 4296u64
+    assert pq_tbl_capacity(.Byte, .L, .V40) == 2953u64
+}

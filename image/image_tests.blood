@@ -1,0 +1,606 @@
+namespace bqr.image
+
+priv struct DecPng {
+    width: u64
+    height: u64
+    depth: u8
+    color: u8
+    has_plte: bool
+    has_trns: bool
+    palette_len: u64
+    trns_len: u64
+    pixels: Vec<u8>
+}
+
+priv fn t_u32be(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() << 24u32 | b[at + 1u64].to_u32() << 16u32
+        | b[at + 2u64].to_u32() << 8u32 | b[at + 3u64].to_u32()
+}
+
+priv fn t_tag(b: [u8], at: u64, a: u8, c: u8, d: u8, e: u8) -> bool {
+    b[at] == a && b[at + 1u64] == c && b[at + 2u64] == d && b[at + 3u64] == e
+}
+
+priv fn t_paeth(a: u8, b: u8, c: u8) -> u8 {
+    let ai: i32 = a.to_i32()
+    let bi: i32 = b.to_i32()
+    let ci: i32 = c.to_i32()
+    let p: i32 = ai + bi - ci
+    let pa: i32 = std.i32.abs(p - ai)
+    let pb: i32 = std.i32.abs(p - bi)
+    let pc: i32 = std.i32.abs(p - ci)
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+// Minimal independent PNG reader for tests: verifies signature CRCs and zlib,
+// reconstructs all five PNG row filters, and expands palette or RGBA to straight RGBA.
+priv fn t_png_decode(png: [u8]) -> DecPng {
+    assert png.len() >= 33u64
+    assert png[0u64] == 137u8 && png[1u64] == 80u8 && png[2u64] == 78u8 && png[3u64] == 71u8
+    assert png[4u64] == 13u8 && png[5u64] == 10u8 && png[6u64] == 26u8 && png[7u64] == 10u8
+    let width: u64 = 0u64
+    let height: u64 = 0u64
+    let depth: u8 = 0u8
+    let color: u8 = 0u8
+    let palette: Vec<u8> = Vec.new()
+    let trns: Vec<u8> = Vec.new()
+    let idat: Vec<u8> = Vec.new()
+    let saw_ihdr: bool = false
+    let saw_iend: bool = false
+    let pos: u64 = 8u64
+    let n: u64 = png.len()
+    while pos < n {
+        assert pos + 12u64 <= n
+        let ln: u64 = t_u32be(png, pos).to_u64()
+        assert pos + 12u64 + ln <= n
+        let data_at: u64 = pos + 8u64
+        let crc_at: u64 = data_at + ln
+        assert std.hash.crc32(png[pos + 4u64..crc_at]) == t_u32be(png, crc_at)
+        if t_tag(png, pos + 4u64, 73u8, 72u8, 68u8, 82u8) {
+            assert ln == 13u64 && !saw_ihdr
+            saw_ihdr = true
+            width = t_u32be(png, data_at).to_u64()
+            height = t_u32be(png, data_at + 4u64).to_u64()
+            depth = png[data_at + 8u64]
+            color = png[data_at + 9u64]
+            assert png[data_at + 10u64] == 0u8 && png[data_at + 11u64] == 0u8 && png[data_at + 12u64] == 0u8
+        } else if t_tag(png, pos + 4u64, 80u8, 76u8, 84u8, 69u8) {
+            palette.push_bytes(png[data_at..crc_at])
+        } else if t_tag(png, pos + 4u64, 116u8, 82u8, 78u8, 83u8) {
+            trns.push_bytes(png[data_at..crc_at])
+        } else if t_tag(png, pos + 4u64, 73u8, 68u8, 65u8, 84u8) {
+            idat.push_bytes(png[data_at..crc_at])
+        } else if t_tag(png, pos + 4u64, 73u8, 69u8, 78u8, 68u8) {
+            assert ln == 0u64
+            saw_iend = true
+        }
+        pos += 12u64 + ln
+    }
+    assert pos == n && saw_ihdr && saw_iend && width > 0u64 && height > 0u64
+    assert color == 2u8 || color == 3u8 || color == 6u8
+    let row_bytes: u64 = 0u64
+    let bpp: u64 = 0u64
+    if color == 3u8 {
+        assert depth == 1u8
+        row_bytes = (width + 7u64) / 8u64
+        bpp = 1u64
+    } else if color == 2u8 {
+        assert depth == 8u8
+        row_bytes = width * 3u64
+        bpp = 3u64
+    } else {
+        assert depth == 8u8
+        row_bytes = width * 4u64
+        bpp = 4u64
+    }
+    let raw_len: u64 = (row_bytes + 1u64) * height
+    let opt: std.compress.deflate.Options = std.compress.deflate.Options.default()
+    opt.max_out = raw_len
+    let raw: Vec<u8> = std.compress.deflate.inflate_zlib(idat.view_of(), opt) catch {
+        _ => {
+            assert false
+            Vec.new()
+        },
+    }
+    assert raw.len() == raw_len
+    let rows: Vec<u8> = Vec.with_capacity(row_bytes * height)
+    let prev: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let y: u64 = 0u64
+    while y < height {
+        let base: u64 = y * (row_bytes + 1u64)
+        let filter: u8 = raw[base]
+        let row: Vec<u8> = Vec.with_capacity(row_bytes)
+        let x: u64 = 0u64
+        while x < row_bytes {
+            let rv: u8 = raw[base + 1u64 + x]
+            let left: u8 = if x >= bpp { row[x - bpp] } else { 0u8 }
+            let up: u8 = prev[x]
+            let upper_left: u8 = if x >= bpp { prev[x - bpp] } else { 0u8 }
+            let pred: u8 = if filter == 0u8 { 0u8 }
+                else if filter == 1u8 { left }
+                else if filter == 2u8 { up }
+                else if filter == 3u8 { ((left.to_u32() + up.to_u32()) >> 1u32).to_u8() }
+                else if filter == 4u8 { t_paeth(left, up, upper_left) }
+                else { assert false; 0u8 }
+            row.push_byte(rv.wrapping_add(pred))
+            x += 1u64
+        }
+        rows.push_bytes(row.view_of())
+        prev = row
+        y += 1u64
+    }
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4u64)
+    if color == 6u8 {
+        pixels.push_bytes(rows.view_of())
+    } else if color == 2u8 {
+        let total: u64 = width * height
+        let i: u64 = 0u64
+        while i < total {
+            pixels.push_byte(rows[i * 3u64])
+            pixels.push_byte(rows[i * 3u64 + 1u64])
+            pixels.push_byte(rows[i * 3u64 + 2u64])
+            pixels.push_byte(255u8)
+            i += 1u64
+        }
+    } else {
+        assert palette.len() == 6u64
+        let yy: u64 = 0u64
+        while yy < height {
+            let row_at: u64 = yy * row_bytes
+            let xx: u64 = 0u64
+            while xx < width {
+                let byte_i: u64 = xx >> 3u64
+                let bit_i: u8 = (7u64 - (xx & 7u64)).to_u8()
+                let idx: u64 = ((rows[row_at + byte_i] >> bit_i) & 1u8).to_u64()
+                let pa: u64 = idx * 3u64
+                pixels.push_byte(palette[pa])
+                pixels.push_byte(palette[pa + 1u64])
+                pixels.push_byte(palette[pa + 2u64])
+                pixels.push_byte(if idx < trns.len() { trns[idx] } else { 255u8 })
+                xx += 1u64
+            }
+            yy += 1u64
+        }
+    }
+    DecPng {
+        width, height, depth, color,
+        has_plte: palette.len() > 0u64,
+        has_trns: trns.len() > 0u64,
+        palette_len: palette.len(),
+        trns_len: trns.len(),
+        pixels,
+    }
+}
+
+priv fn t_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn t_qr(input: [u8], ecl: bqr.Ecl, version: bqr.Version) -> Option<bqr.QrCode> {
+    match (try { bqr.encode(input, bqr.Options.default().with_ecl(ecl).with_version(version))? }) {
+        .Ok(q) => .Some(q),
+        .Err(_) => .None,
+    }
+}
+
+priv fn t_decode_png_fail(png: std.bytes.Bytes) -> DecPng {
+    t_png_decode(png.view_of())
+}
+
+priv fn t_golden_png(
+    q: bqr.QrCode, move svg: bqr.SvgOptions, fitw: Option<u64>, fith: Option<u64>,
+    w: u64, h: u64, pix_fnv: u64, png_len: u64, color: u8, need_trns: bool,
+) {
+    let png: std.bytes.Bytes = to_png(q, Options { svg, fit_width: fitw, fit_height: fith }) catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+    assert png.len() == png_len
+    let d: DecPng = t_decode_png_fail(png)
+    assert d.width == w && d.height == h
+    assert d.color == color
+    if color == 3u8 {
+        assert d.depth == 1u8 && d.has_plte && d.palette_len == 6u64
+        assert d.has_trns == need_trns
+        if need_trns { assert d.trns_len == 2u64 }
+    } else {
+        assert (color == 2u8 || color == 6u8) && d.depth == 8u8 && !d.has_plte && !d.has_trns
+    }
+    assert std.hash.fnv1a(d.pixels.view_of()) == pix_fnv
+}
+
+test "golden pixels: oracle-verified exact outputs for every shape, scale, margin, color and layer" {
+    let v3: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let v10: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V10) { .Some(v) => v, .None => { assert false; return } }
+    let v40: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V40) { .Some(v) => v, .None => { assert false; return } }
+    let v2: bqr.QrCode = match t_qr(b"hello world!", .M, .V02) { .Some(v) => v, .None => { assert false; return } }
+    let v1: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V01) { .Some(v) => v, .None => { assert false; return } }
+
+    t_golden_png(v3, bqr.SvgOptions.default(), .None, .None, 37u64, 37u64, 16532150991631524281u64, 265u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .None, .None, 29u64, 29u64, 8337324656877665209u64, 231u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default(), .Some(100u64), .None, 100u64, 100u64, 473613766555279164u64, 416u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .Some(57u64), .None, 57u64, 57u64, 8689024983613564240u64, 348u64, 3u8, false)
+    t_golden_png(v10, bqr.SvgOptions.default(), .None, .None, 65u64, 65u64, 11075809622511298857u64, 647u64, 3u8, false)
+    t_golden_png(v40, bqr.SvgOptions.default(), .None, .None, 185u64, 185u64, 7542020155811174857u64, 3407u64, 3u8, false)
+
+    t_golden_png(v3, bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#abcdef")).with_background_color(bqr.Color.from_owned("#11223380")), .None, .None, 37u64, 37u64, 13223879424251462305u64, 279u64, 3u8, true)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape_color(.Square, bqr.Color.from_owned("#ff000080")).with_background_color(bqr.Color.from_owned("#010203")), .None, .None, 37u64, 37u64, 3187575222668284580u64, 555u64, 2u8, false)
+
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Square).with_shape(.Circle), .None, .None, 37u64, 37u64, 16532150991631524281u64, 532u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Vertical).with_shape(.Diamond).with_module_color(bqr.Color.from_owned("#445566cc")).with_background_color(bqr.Color.from_owned("#fefdfc00")), .None, .None, 37u64, 37u64, 2588130641697647021u64, 539u64, 6u8, false)
+
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Circle), .None, .None, 37u64, 37u64, 10398241488691236849u64, 548u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.RoundedSquare), .None, .None, 37u64, 37u64, 10630037919763579472u64, 1256u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Vertical), .Some(100u64), .None, 100u64, 100u64, 16409606913185480244u64, 2203u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Horizontal), .Some(100u64), .None, 100u64, 100u64, 1791752097304046845u64, 2296u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Diamond), .None, .None, 37u64, 37u64, 16370849542915839345u64, 483u64, 2u8, false)
+    t_golden_png(v1, bqr.SvgOptions.default().with_shape(.RoundedSquare).with_margin(0u64), .Some(57u64), .None, 56u64, 56u64, 3530582171210255039u64, 2852u64, 2u8, false)
+
+    // Image background rectangles (URL hrefs are ignored by usvg, background is drawn).
+    t_golden_png(v3, bqr.SvgOptions.default().with_image("https://x.com/a.png?a=1&b=2").with_image_background_color(bqr.Color.from_owned("#ff0000")), .None, .None, 37u64, 37u64, 7206160924637624283u64, 517u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_background_shape(.Circle).with_image_background_color(bqr.Color.from_owned("#ff0000")), .None, .None, 37u64, 37u64, 7659371402548767733u64, 569u64, 2u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_background_shape(.RoundedSquare).with_image_background_color(bqr.Color.from_owned("#ff0000")), .None, .None, 37u64, 37u64, 8060537874802946114u64, 529u64, 2u8, false)
+    t_golden_png(v2, bqr.SvgOptions.default().with_margin(2u64).with_image("http://example.com/").with_image_background_color(bqr.Color.from_owned("#00ff0080")).with_image_size(12.5f64).with_image_gap(3.0f64).with_image_position(5.0f64, 6.0f64), .Some(57u64), .None, 57u64, 57u64, 9052026659364642473u64, 580u64, 2u8, false)
+    t_golden_png(v2, bqr.SvgOptions.default().with_margin(2u64).with_image("http://example.com/").with_image_background_shape(.Circle).with_image_background_color(bqr.Color.from_owned("#00ff0080")).with_image_size(12.5f64).with_image_gap(3.0f64).with_image_position(5.0f64, 6.0f64), .Some(57u64), .None, 57u64, 57u64, 11407994300486145905u64, 809u64, 2u8, false)
+    t_golden_png(v2, bqr.SvgOptions.default().with_margin(2u64).with_image("http://example.com/").with_image_background_shape(.RoundedSquare).with_image_background_color(bqr.Color.from_owned("#00ff0080")).with_image_size(12.5f64).with_image_gap(3.0f64).with_image_position(5.0f64, 6.0f64), .Some(57u64), .None, 57u64, 57u64, 18184586719477601617u64, 598u64, 2u8, false)
+}
+
+test "to_pixmap and to_png decode to identical pixels; PNG format palette/tRNS/RGBA" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+
+    // Palette without tRNS.
+    let pix: Pixmap = to_pixmap(q, Options.default()) catch { _ => { assert false; return } }
+    let png: std.bytes.Bytes = to_png(q, Options.default()) catch { _ => { assert false; return } }
+    let dec: DecPng = t_decode_png_fail(png)
+    assert dec.depth == 1u8 && dec.color == 3u8 && !dec.has_trns
+    assert pix.width == dec.width && pix.height == dec.height && t_bytes_eq(pix.pixels.view_of(), dec.pixels.view_of())
+
+    // Palette with two-entry tRNS.
+    let s1: bqr.SvgOptions = bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#abcdef")).with_background_color(bqr.Color.from_owned("#11223380"))
+    let pix1: Pixmap = to_pixmap(q, Options { svg: s1 }) catch { _ => { assert false; return } }
+    let s2: bqr.SvgOptions = bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#abcdef")).with_background_color(bqr.Color.from_owned("#11223380"))
+    let png1: std.bytes.Bytes = to_png(q, Options { svg: s2 }) catch { _ => { assert false; return } }
+    let dec1: DecPng = t_decode_png_fail(png1)
+    assert dec1.depth == 1u8 && dec1.color == 3u8 && dec1.has_trns && dec1.trns_len == 2u64
+    assert t_bytes_eq(pix1.pixels.view_of(), dec1.pixels.view_of())
+
+    // RGB/RGBA adaptive-filter path.
+    let s3: bqr.SvgOptions = bqr.SvgOptions.default().with_shape(.Circle)
+    let pix3: Pixmap = to_pixmap(q, Options { svg: s3 }) catch { _ => { assert false; return } }
+    let s4: bqr.SvgOptions = bqr.SvgOptions.default().with_shape(.Circle)
+    let png3: std.bytes.Bytes = to_png(q, Options { svg: s4 }) catch { _ => { assert false; return } }
+    let dec3: DecPng = t_decode_png_fail(png3)
+    assert dec3.depth == 8u8 && dec3.color == 2u8 && !dec3.has_plte && !dec3.has_trns
+    assert t_bytes_eq(pix3.pixels.view_of(), dec3.pixels.view_of())
+}
+
+// Ported from fast_qr 0.15.0 tests/bytes.rs (image feature).
+test "fast_qr tests/bytes image_with_ampersand_in_href_renders" {
+    let q: bqr.QrCode = bqr.encode(b"hi", bqr.Options.default().with_ecl(.M)) catch { _ => { assert false; return } }
+    let svg: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png?a=1&b=2")
+    let pix: Pixmap = to_pixmap(q, Options { svg }) catch { _ => { assert false; return } }
+    assert pix.width > 0u64 && pix.pixels.len() == pix.width * pix.height * 4u64
+    let svg2: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png?a=1&b=2")
+    let png: std.bytes.Bytes = to_png(q, Options { svg: svg2 }) catch { _ => { assert false; return } }
+    assert png.len() > 8u64
+}
+
+// Ported from fast_qr 0.15.0 tests/bytes.rs image_zero_size_is_an_error.
+test "fast_qr tests/bytes image_zero_size_is_an_error" {
+    let q: bqr.QrCode = bqr.encode(b"hi", bqr.Options.default().with_ecl(.M)) catch { _ => { assert false; return } }
+    let r1: bool = match (try { let _ = to_png(q, Options { svg: bqr.SvgOptions.default(), fit_width: .Some(0u64), fit_height: .None })?; false }) {
+        .Ok(v) => v,
+        .Err(e) => match e {
+            .ZeroSize { width, height } => width == 0u64 && height == 0u64 && e.message() == "Failed to create a 0x0 pixmap",
+            _ => false,
+        },
+    }
+    let r2: bool = match (try { let _ = to_pixmap(q, Options { svg: bqr.SvgOptions.default(), fit_width: .None, fit_height: .Some(0u64) })?; false }) {
+        .Ok(v) => v,
+        .Err(e) => match e {
+            .ZeroSize { width, height } => width == 0u64 && height == 0u64 && e.message() == "Failed to create a 0x0 pixmap",
+            _ => false,
+        },
+    }
+    assert r1 && r2
+}
+
+priv fn t_too_large_png(q: bqr.QrCode, move svg: bqr.SvgOptions, fitw: Option<u64>, fith: Option<u64>) -> bool {
+    match (try { let _ = to_png(q, Options { svg, fit_width: fitw, fit_height: fith })?; false }) {
+        .Ok(v) => !v,
+        .Err(e) => match e {
+            .TooLarge { width, height } => width > 0u64 && height > 0u64,
+            _ => false,
+        },
+    }
+}
+
+priv fn t_dims_too_large(q: bqr.QrCode, fitw: Option<u64>, fith: Option<u64>) -> bool {
+    match (try { let _ = compute_dims(q, Options { svg: bqr.SvgOptions.default(), fit_width: fitw, fit_height: fith })?; false }) {
+        .Ok(v) => !v,
+        .Err(e) => match e {
+            .TooLarge { width, height } => width > 0u64 && height > 0u64,
+            _ => false,
+        },
+    }
+}
+
+test "limits: zero, allocation pixel cap, module overflow guard and 8193+ support" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    assert t_too_large_png(q, bqr.SvgOptions.default().with_margin(std.u64.MAX), .None, .None)
+    assert t_too_large_png(q, bqr.SvgOptions.default().with_margin(2_000_000u64), .None, .None)
+    assert t_too_large_png(q, bqr.SvgOptions.default(), .Some(std.u64.MAX), .None)
+    assert t_too_large_png(q, bqr.SvgOptions.default(), .None, .Some(std.u64.MAX))
+    assert MAX_PIXELS == 134_217_728u64 && MAX_MODULE_SIDE == 4_000_000u64
+    // 16000x16000 = 256M pixels exceeds MAX_PIXELS; the width > MAX_PIXELS / height
+    // check alone rejects it before allocation.
+    assert t_dims_too_large(q, .Some(16000u64), .None)
+    assert t_dims_too_large(q, .None, .Some(16000u64))
+    assert t_dims_too_large(q, .Some(12000u64), .Some(12000u64))
+    // 4097, 5000, 8192 and 8193 px square all fit the allocation cap.
+    let sizes: [u64; 4] = [4097u64, 5000u64, 8192u64, 8193u64]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let d: Dims = compute_dims(q, Options { svg: bqr.SvgOptions.default().with_margin(0u64), fit_width: .Some(sizes[i]), fit_height: .None }) catch { _ => { assert false; return } }
+        assert d.width >= sizes[i] - 1u64 && d.width <= sizes[i]
+        i += 1u64
+    }
+    // A rendered 8193+ px image succeeds (palette path avoids a giant pixel buffer).
+    let big_svg: bqr.SvgOptions = bqr.SvgOptions.default().with_margin(0u64)
+    let big_png: std.bytes.Bytes = to_png(q, Options { svg: big_svg, fit_width: .Some(9000u64), fit_height: .None }) catch { _ => { assert false; return } }
+    let bp: [u8] = big_png.view_of()
+    assert bp.len() > 24u64
+    let bw: u64 = t_u32be(bp, 16u64).to_u64()
+    let bh: u64 = t_u32be(bp, 20u64).to_u64()
+    assert bw >= 8193u64 && bw == bh
+
+    let ok: bool = match (try { let p: Pixmap = to_pixmap(q, Options { svg: bqr.SvgOptions.default(), fit_width: .Some(1u64), fit_height: .None })?; p.width == 1u64 && p.height == 1u64 }) {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+    assert ok
+}
+
+test "embedded image policy: data URIs and supplied bytes render; broken pictures skip with notices" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAsklEQVR42j2PoQ0EIRBFVxL06hMoCkBRAZpQBEFTwAVFAaitgAIoggIoggLw/1gmuZHzhvc/17VHSQEnNaK0KDIA/fMd8sHLrtsIKMPhjD2gmIRmwoHL7KPb6wOc54heoHh6+e6WT/sgW6is4bJAzPzAlh+MnLDyNt01QNV0LC8slaNVgVHJfFSqU2bsD0oXVLJbrK63YVKmm9S+TI02LcbkWFPQT05JlhBZQGEWjel/5A9zOH3vqwPQHQAAAABJRU5ErkJggg=="
+    let good: Options = Options { svg: bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image("data:image/png;base64,${b64}") }
+    let gp: Pixmap = to_pixmap(q, good) catch { _ => { assert false; return } }
+    assert std.hash.fnv1a(gp.pixels.view_of()) == 13973261386699232851u64
+
+    let broken: Options = Options { svg: bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image("data:image/png;base64,iVBORw0KGgo=") }
+    let br: PixmapReport = to_pixmap_report(q, broken) catch { _ => { assert false; return } }
+    assert br.notices.len() == 1u64 && br.notices[0u64] == .InvalidSize
+    assert std.hash.fnv1a(br.pixmap.pixels.view_of()) == 7206160924637624283u64
+
+    let missing: Options = Options { svg: bqr.SvgOptions.default().with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image("missing local file") }
+    let mr: PixmapReport = to_pixmap_report(q, missing) catch { _ => { assert false; return } }
+    assert mr.notices.len() == 1u64 && mr.notices[0u64] == .NotAPath
+    assert std.hash.fnv1a(mr.pixmap.pixels.view_of()) == 7206160924637624283u64
+
+    let png: std.bytes.Bytes = to_png(q, good) catch { _ => { assert false; return } }
+    let rep: PngReport = to_png_report(q, good) catch { _ => { assert false; return } }
+    assert png.len() == rep.png.len() && rep.notices.len() == 0u64
+}
+
+test "fit bounds use the minimum of fit_width and fit_height" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let d1: Dims = compute_dims(q, Options { svg: bqr.SvgOptions.default().with_margin(0u64), fit_width: .Some(20u64), fit_height: .Some(100u64) }) catch { _ => { assert false; return } }
+    assert d1.width == 20u64 && d1.height == 20u64
+    let d2: Dims = compute_dims(q, Options { svg: bqr.SvgOptions.default().with_margin(0u64), fit_width: .Some(100u64), fit_height: .Some(20u64) }) catch { _ => { assert false; return } }
+    assert d2.width == 20u64 && d2.height == 20u64
+}
+
+test "image href policy: non-rendering hrefs keep the background rect" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let hrefs: [str; 16] = [
+        "",
+        "https://x.com/a.png?a=1&b=2",
+        "http://example.com/",
+        "http://",
+        "https://",
+        "httpfoo",
+        "httpsx",
+        "http:",
+        "HTTPS://x",
+        "data:image/png;base64,AAAA",
+        "data:image/svg+xml,<svg/>",
+        "drawing.svg",
+        "missing local file",
+        "ftp://x/a.png",
+        "file:///example/x.png",
+        "/etc/passwd",
+    ]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let svg: bqr.SvgOptions = bqr.SvgOptions.default().with_image(hrefs[i].clone()).with_image_background_color(bqr.Color.from_owned("#ff0000"))
+        let p: Pixmap = to_pixmap(q, Options { svg }) catch { _ => { assert false; return } }
+        assert std.hash.fnv1a(p.pixels.view_of()) == 7206160924637624283u64
+        let svg2: bqr.SvgOptions = bqr.SvgOptions.default().with_image(hrefs[i].clone()).with_image_background_color(bqr.Color.from_owned("#ff0000"))
+        let png: std.bytes.Bytes = to_png(q, Options { svg: svg2 }) catch { _ => { assert false; return } }
+        assert png.len() > 8u64
+        i += 1u64
+    }
+}
+
+priv fn t_custom_shape_cmd(y: u64, x: u64, m: bqr.Module) -> str {
+    "M0,0h1v1h-1"
+}
+
+test "custom Shape.Command layers fail with typed UnsupportedShape" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let svg: bqr.SvgOptions = bqr.SvgOptions.default().with_shape(.Command(t_custom_shape_cmd))
+    let ok: bool = match (try { let _ = to_png(q, Options { svg })?; false }) {
+        .Ok(v) => v,
+        .Err(e) => match e { .UnsupportedShape => e.message() == "Custom Shape.Command layers are not supported by this rasterizer; use bqr.to_svg or fast_qr's ImageBuilder", _ => false },
+    }
+    assert ok
+}
+
+test "image geometry: non-finite and huge overrides do not trap; invalid or zero sizes skip the rect" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    // f64.NaN and infinity flow through geometry and are skipped by the painter.
+    let s1: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_size(std.f64.NAN).with_image_gap(std.f64.INFINITY).with_image_position(std.f64.NAN, std.f64.INFINITY)
+    let p: std.bytes.Bytes = to_png(q, Options { svg: s1 }) catch { _ => { assert false; return } }
+    let d: DecPng = t_decode_png_fail(p)
+    assert d.width == 37u64 && d.height == 37u64
+    // Huge positive finite size is skipped by tiny-skia's conservative int bounds.
+    let s2: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image_size(1.0e10f64)
+    let p2: std.bytes.Bytes = to_png(q, Options { svg: s2 }) catch { _ => { assert false; return } }
+    let d2: DecPng = t_decode_png_fail(p2)
+    assert d2.width == 37u64 && std.hash.fnv1a(d2.pixels.view_of()) == 16532150991631524281u64
+    // Nonpositive width/height are dropped by usvg; image_size 0 and negative gap.
+    let s3: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image_size(0.0f64)
+    let p3: std.bytes.Bytes = to_png(q, Options { svg: s3 }) catch { _ => { assert false; return } }
+    let d3: DecPng = t_decode_png_fail(p3)
+    assert d3.pixels.len() == 37u64 * 37u64 * 4u64
+}
+
+test "Options builder helpers carry svg and fit bounds" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let o: Options = Options.default().with_svg(bqr.SvgOptions.default().with_margin(0u64)).with_fit_width(29u64).with_fit_height(30u64)
+    assert o.fit_width == .Some(29u64) && o.fit_height == .Some(30u64) && o.svg.margin == 0u64
+    let p: Pixmap = to_pixmap(q, o) catch { _ => { assert false; return } }
+    assert p.width == 29u64 && p.height == 29u64 && p.pixels.len() == 29u64 * 29u64 * 4u64
+}
+
+test "image geometry: non-finite image_position coordinates fall back to 0 individually" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let cases: [([f64; 2], u64); 5] = [
+        ([std.f64.NAN, 0.0f64], 10273980975629663843u64),
+        ([std.f64.INFINITY, 0.0f64], 10273980975629663843u64),
+        ([0.0f64, std.f64.NAN], 1013175984658183895u64),
+        ([0.0f64, std.f64.INFINITY], 1013175984658183895u64),
+        ([std.f64.NAN, std.f64.INFINITY], 1363567302971065131u64),
+    ]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        let c: ([f64; 2], u64) = cases[i]
+        let svg: bqr.SvgOptions = bqr.SvgOptions.default().with_image("https://x.com/a.png").with_image_background_color(bqr.Color.from_owned("#ff0000")).with_image_size(3.0f64).with_image_gap(2.0f64).with_image_position(c.0[0u64], c.0[1u64])
+        let p: Pixmap = to_pixmap(q, Options { svg }) catch { _ => { assert false; return } }
+        assert std.hash.fnv1a(p.pixels.view_of()) == c.1
+        i += 1u64
+    }
+}
+
+test "rasteriser exactness: linked scan ties, wide conic clamps and hairline bounds gate" {
+    // Circle + Horizontal at v18 (scan active-edge tie at row 159).
+    let q: bqr.QrCode = match (try { bqr.encode(b"", bqr.Options.default().with_ecl(.L).with_version(.V18).with_mode(.Alphanumeric))? }) {
+        .Ok(v) => v
+        .Err(_) => { assert false; return }
+    }
+    let s1: bqr.SvgOptions = bqr.SvgOptions.default().with_margin(4u64).with_module_color(bqr.Color.from_owned("rgb(10, 20, 30)")).with_background_color(bqr.Color.from_owned("grey")).with_shape(.Circle).with_shape(.Horizontal)
+    let p1: Pixmap = to_pixmap(q, Options { svg: s1, fit_width: .Some(64u64), fit_height: .None }) catch { _ => { assert false; return } }
+    assert std.hash.fnv1a(p1.pixels.view_of()) == 4915636147683070098u64
+
+    // Wide RoundedSquare stroke enters the conic Y-monotonic clamp path (fit=500, margin=0).
+    let q3: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let s2: bqr.SvgOptions = bqr.SvgOptions.default().with_margin(0u64).with_shape(.RoundedSquare)
+    let p2: Pixmap = to_pixmap(q3, Options { svg: s2, fit_width: .Some(500u64), fit_height: .None }) catch { _ => { assert false; return } }
+    assert std.hash.fnv1a(p2.pixels.view_of()) == 15162626966962455556u64
+
+    // Hairline bounds gate: tiny canvases (fit 1 and 2) paint no hairline stroke.
+    let s3: bqr.SvgOptions = bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#ff0000")).with_shape(.RoundedSquare)
+    let p3: Pixmap = to_pixmap(q3, Options { svg: s3, fit_width: .Some(1u64), fit_height: .None }) catch { _ => { assert false; return } }
+    assert p3.width == 1u64 && std.hash.fnv1a(p3.pixels.view_of()) == 2479801578021054609u64
+    let s4: bqr.SvgOptions = bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#ff0000")).with_shape(.RoundedSquare)
+    let p4: Pixmap = to_pixmap(q3, Options { svg: s4, fit_width: .Some(2u64), fit_height: .None }) catch { _ => { assert false; return } }
+    assert p4.width == 2u64 && std.hash.fnv1a(p4.pixels.view_of()) == 15447475403222018133u64
+}
+
+test "premultiply and demultiply rounding boundaries match tiny-skia" {
+    assert premul_u8(128u8, 1u8) == 1u8
+    let p: Premul = Premul { r: 1u8, g: 1u8, b: 1u8, a: 2u8 }
+    let s: Rgba = demultiply(p)
+    assert s.r == 128u8 && s.g == 128u8 && s.b == 128u8 && s.a == 2u8
+    let t: Rgba = demultiply(Premul { r: 1u8, g: 0u8, b: 0u8, a: 2u8 })
+    assert t.r == 128u8 && t.g == 0u8 && t.b == 0u8 && t.a == 2u8
+    let z: Rgba = demultiply(Premul { r: 1u8, g: 0u8, b: 255u8, a: 0u8 })
+    assert z.r == 255u8 && z.g == 0u8 && z.b == 255u8 && z.a == 0u8
+}
+
+test "multiple Square layers: last painted layer wins in palette PNG and pixmap" {
+    let q: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
+    let svg1: bqr.SvgOptions = bqr.SvgOptions.default().with_shape_color(.Square, bqr.Color.from_owned("#ff0000")).with_shape_color(.Square, bqr.Color.from_owned("#0000ff"))
+    let pix: Pixmap = to_pixmap(q, Options { svg: svg1 }) catch { _ => { assert false; return } }
+    let svg2: bqr.SvgOptions = bqr.SvgOptions.default().with_shape_color(.Square, bqr.Color.from_owned("#ff0000")).with_shape_color(.Square, bqr.Color.from_owned("#0000ff"))
+    let png: std.bytes.Bytes = to_png(q, Options { svg: svg2 }) catch { _ => { assert false; return } }
+    let d: DecPng = t_decode_png_fail(png)
+    assert t_bytes_eq(pix.pixels.view_of(), d.pixels.view_of())
+    let saw_blue: bool = false
+    let i: u64 = 0u64
+    while i < pix.pixels.len() {
+        if pix.pixels[i] == 0u8 && pix.pixels[i + 1u64] == 0u8 && pix.pixels[i + 2u64] == 255u8 { saw_blue = true }
+        i += 4u64
+    }
+    assert saw_blue
+}
+
+test "image background geometry matches fast_qr for all 40 QR versions" {
+    let expected: [u64; 40] = [
+    13058364654545781925,
+    6634221563190157601,
+    15884508056637768780,
+    7218428756721003780,
+    6317399307579054220,
+    12239561520591996445,
+    2497745350846323940,
+    4838723449394983076,
+    699717632519444652,
+    18054955515885362349,
+    10509639259364600213,
+    12411229239065307557,
+    17783977841122975236,
+    2374782200882177716,
+    2812091165474138853,
+    9308419706780652517,
+    17135911983182769181,
+    15304238820350285069,
+    8852633300779623933,
+    5542350539632639060,
+    4895238730726600901,
+    743586275327891141,
+    18432136713789421356,
+    8926801943808349165,
+    8842102423389700549,
+    11306192791269020349,
+    11089938549076714093,
+    13776876642849421516,
+    4842079924558100328,
+    16425115087658297020,
+    7537194272963064380,
+    9232631437079709084,
+    17165183246033840588,
+    4634302206340931724,
+    4372583067889984709,
+    5280458920188186044,
+    11074458771143281492,
+    5973623505779476317,
+    14636110881522238893,
+    7643527978452862700
+    ]
+    let expected_w: [u64; 40] = [40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 39, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
+    let v: u64 = 0u64
+    let input: [u8] = b"fast_qr bench"
+    while v < 40u64 {
+        let ver: bqr.Version = match bqr.Version.from_number(v + 1u64) { .Some(x) => x, .None => { assert false; return } }
+        let qo: bqr.Options = bqr.Options.default().with_ecl(.M).with_version(ver)
+        let q: bqr.QrCode = match (try { bqr.encode(input, qo)? }) {
+            .Ok(x) => x
+            .Err(_) => { assert false; return }
+        }
+        let svg: bqr.SvgOptions = bqr.SvgOptions.default().with_margin(0u64).with_image("https://x.com/a.png").with_image_background_color(bqr.Color.from_owned("#ff0000"))
+        let p: Pixmap = to_pixmap(q, Options { svg, fit_width: .Some(40u64), fit_height: .None }) catch { _ => { assert false; return } }
+        assert p.width == expected_w[v] && p.height == expected_w[v]
+        assert std.hash.fnv1a(p.pixels.view_of()) == expected[v]
+        v += 1u64
+    }
+}

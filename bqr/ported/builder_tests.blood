@@ -1,0 +1,50 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/builder.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names, inputs and expected values; QRBuilder::new(...).field().build() is encode(input, Options{...}).
+
+priv fn pq_builder_err(input: [u8], options: Options) -> Option<Error> {
+    match (try { encode(input, options)? }) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "forced_numeric_mode_with_letters_is_an_error" {
+    assert pq_builder_err(b"abc", Options { mode: .Some(.Numeric) }) == .Some(Error.SpecifiedMode)
+}
+
+test "forced_alphanumeric_mode_with_lowercase_is_an_error" {
+    assert pq_builder_err(b"hello", Options { mode: .Some(.Alphanumeric) }) == .Some(Error.SpecifiedMode)
+}
+
+test "forced_mode_that_fits_still_works" {
+    let inputs: [str; 5] = ["0123", "0123", "0123", "AB-12", "hello"]
+    let modes: [Mode; 5] = [.Numeric, .Alphanumeric, .Byte, .Alphanumeric, .Byte]
+    for i in 0..5u64 {
+        let bytes = std.bytes.of_str(inputs[i])
+        let qr = encode(bytes.view_of(), Options { mode: .Some(modes[i]) })?
+        let decoded = match pq_decode(qr) {
+            .Ok(d) => d,
+            .Err(_) => { assert false; PQDecoded { ecl: 99u64, mask: 99u64, mode: .Numeric, data: Vec.new<u8>() } }
+        }
+        assert pq_rt_data_eq(decoded.data, bytes)
+    }
+}
+
+test "qrcode_error_messages" {
+    assert Error.SpecifiedMode.message() == "Data cannot be encoded in the specified mode"
+    assert Error.SpecifiedVersion.message() == "Specified version too low to contain data"
+    assert Error.EncodedData.message() == "Data too big to be encoded"
+}
+
+test "ecl_used_by_default_is_quartile" {
+    let qr = encode(b"x", Options.default())?
+    let decoded = match pq_decode(qr) {
+        .Ok(d) => d,
+        .Err(_) => { assert false; PQDecoded { ecl: 99u64, mask: 99u64, mode: .Numeric, data: Vec.new<u8>() } }
+    }
+    assert decoded.ecl == 2u64
+    assert qr.ecl == .Q
+}

@@ -1,0 +1,86 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/datamasking.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// fast_qr masks QRCode::default(10) (all modules are Data); the same flip rules
+// live in mask_flips(), tested against the copied 10x10 expected matrices.
+
+// src/tests/datamasking.rs: mask_checkerboard_test
+test "mask_checkerboard_test" {
+    let EXPECTED: [bool; 100] = [true, false, true, false, true, false, true, false, true, false, false, true, false, true, false, true, false, true, false, true, true, false, true, false, true, false, true, false, true, false, false, true, false, true, false, true, false, true, false, true, true, false, true, false, true, false, true, false, true, false, false, true, false, true, false, true, false, true, false, true, true, false, true, false, true, false, true, false, true, false, false, true, false, true, false, true, false, true, false, true, true, false, true, false, true, false, true, false, true, false, false, true, false, true, false, true, false, true, false, true]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(0u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_horizontal_test
+test "mask_horizontal_test" {
+    let EXPECTED: [bool; 100] = [true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(1u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_vertical_test
+test "mask_vertical_test" {
+    let EXPECTED: [bool; 100] = [true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, false, true]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(2u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_diagonal_test
+test "mask_diagonal_test" {
+    let EXPECTED: [bool; 100] = [true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(3u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_large_checkerboard_test
+test "mask_large_checkerboard_test" {
+    let EXPECTED: [bool; 100] = [true, true, true, false, false, false, true, true, true, false, true, true, true, false, false, false, true, true, true, false, false, false, false, true, true, true, false, false, false, true, false, false, false, true, true, true, false, false, false, true, true, true, true, false, false, false, true, true, true, false, true, true, true, false, false, false, true, true, true, false, false, false, false, true, true, true, false, false, false, true, false, false, false, true, true, true, false, false, false, true, true, true, true, false, false, false, true, true, true, false, true, true, true, false, false, false, true, true, true, false]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(4u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_field_test
+test "mask_field_test" {
+    let EXPECTED: [bool; 100] = [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, false, false, true, false, false, true, false, false, true, false, false, true, true, false, true, false, true, false, true, false, true, false, true, false, false, true, false, false, true, false, false, true, true, false, false, false, false, false, true, false, false, false, true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, true, false, false, false, true, false, false, true, false, false, true, false, false, true, true, false, true, false, true, false, true, false, true, false]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(5u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_diamond_test
+test "mask_diamond_test" {
+    let EXPECTED: [bool; 100] = [true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, false, true, false, true, false, true, false, true, false, true, true, false, true, true, false, true, true, true, false, false, false, true, true, true, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, false, true, false, true, false, true, false]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(6u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}
+
+// src/tests/datamasking.rs: mask_meadow_test
+test "mask_meadow_test" {
+    let EXPECTED: [bool; 100] = [true, false, true, false, true, false, true, false, true, false, false, false, false, true, true, true, false, false, false, true, true, false, false, false, true, true, true, false, false, false, false, true, false, true, false, true, false, true, false, true, true, true, true, false, false, false, true, true, true, false, false, true, true, true, false, false, false, true, true, true, true, false, true, false, true, false, true, false, true, false, false, false, false, true, true, true, false, false, false, true, true, false, false, false, true, true, true, false, false, false, false, true, false, true, false, true, false, true, false, true]
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            assert mask_flips(7u64, x, y) == EXPECTED[y * 10u64 + x]
+        }
+    }
+}

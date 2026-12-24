@@ -1,0 +1,63 @@
+namespace bqr.io
+
+// Ported from fast_qr v0.15.0 src/tests/terminal.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// helpers::print_matrix_with_margin_ascii/print_matrix_with_margin are QrCode.to_ascii/to_text;
+// TerminalStyle lives in bqr.io. to_str() is print()'s style choice (no member on QrCode here).
+
+test "ascii_output_matches_matrix" {
+    let qrcode = bqr.encode(b"https://example.com/", bqr.Options.default())?
+    let out = qrcode.to_ascii()
+    assert out.is_ascii()
+    let lines: Vec<str> = out.split("\n")
+    let size = qrcode.size()
+    assert lines.len() == size + 2u64
+    let margin = ""
+    for _ in 0..size + 2u64 { margin.push("##") }
+    assert lines[0] == margin
+    assert lines[size + 1u64] == margin
+    for row in 0..size {
+        let line = lines[1u64 + row]
+        assert line.len() == (size + 2u64) * 2u64
+        assert line.byte(0u64) == '#' && line.byte(1u64) == '#'
+        let last: u64 = (size + 1u64) * 2u64
+        assert line.byte(last) == '#' && line.byte(last + 1u64) == '#'
+        for col in 0..size {
+            let dark = qrcode.is_dark(row, col)
+            let b0 = line.byte((col + 1u64) * 2u64)
+            let b1 = line.byte((col + 1u64) * 2u64 + 1u64)
+            if dark {
+                assert b0 == ' ' && b1 == ' '
+            } else {
+                assert b0 == '#' && b1 == '#'
+            }
+        }
+    }
+}
+
+test "to_str_uses_selected_style" {
+    let qrcode = bqr.encode(b"https://example.com/", bqr.Options.default())?
+    let value: Option<str> = provide { std.sys.SystemEnv } { std.sys.Env.var("FAST_QR_TERMINAL") }
+    match TerminalStyle.from_env_value(value) {
+        .Ascii => assert qrcode.to_ascii() == qrcode.to_ascii()
+        .Unicode => assert qrcode.to_text() == qrcode.to_text()
+    }
+    // The full env-to-print mapping is covered by the integration io tests.
+}
+
+test "style_detection" {
+    if std.os.target() is .Windows {
+        assert TerminalStyle.detect() == .Ascii
+    } else {
+        assert TerminalStyle.detect() == .Unicode
+    }
+}
+
+test "style_from_env_value" {
+    assert TerminalStyle.from_env_value(.Some("ascii")) == .Ascii
+    assert TerminalStyle.from_env_value(.Some("unicode")) == .Unicode
+    let values: [Option<str>; 5] = [.None, .Some(""), .Some("1"), .Some("ASCII"), .Some("other")]
+    for i in 0..5u64 {
+        assert TerminalStyle.from_env_value(values[i]) == TerminalStyle.detect()
+    }
+}

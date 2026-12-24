@@ -1,0 +1,29 @@
+namespace bqr.image
+
+// Ported from fast_qr v0.15.0 src/tests/bytes.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names and inputs. it_can_fit_an_image is not applicable: it compares the
+// exact PNG bytes written by resvg from ImageBuilder::to_bytes, while our package
+// owns a different PNG encoder (its fit outputs are covered by the golden PNG
+// tests in image_tests.blood). to_file in image_zero_size_is_an_error has no
+// equivalent in bqr.image (to_png only); its fit_height(0) case is checked here.
+
+test "image_with_ampersand_in_href_renders" {
+    let q = bqr.encode(b"hi", bqr.Options.default())?
+    match (try { to_png(q, Options { svg: bqr.SvgOptions.default().with_image("https://x.com/a.png?a=1&b=2") })? }) {
+        .Ok(_) => {}
+        .Err(_) => assert false,
+    }
+}
+
+test "image_zero_size_is_an_error" {
+    let q = bqr.encode(b"hi", bqr.Options.default())?
+    match (try { to_png(q, Options.default().with_fit_width(0u64))? }) {
+        .Err(_) => {}
+        .Ok(_) => assert false,
+    }
+    match (try { to_png(q, Options.default().with_fit_height(0u64))? }) {
+        .Err(_) => {}
+        .Ok(_) => assert false,
+    }
+}

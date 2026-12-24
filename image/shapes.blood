@@ -1,0 +1,777 @@
+namespace bqr.image
+
+// Shape geometry: polygons, circle arc, rounded-square fill/stroke and hairline stroke.
+
+@inline
+priv fn tf_pt(p: Pt, factor: f32) -> Pt {
+    pt(p.x * factor, p.y * factor)
+}
+
+priv fn pick_pt(pts: [Pt; 4], idx: u64) -> Pt {
+    if idx == 0u64 { pts[0] } else if idx == 1u64 { pts[1] } else if idx == 2u64 { pts[2] } else { pts[3] }
+}
+
+priv fn clip_for(b: BBox, width: u64, height: u64) -> (bool, Clip) {
+    let wf: f32 = width.to_f32()
+    let hf: f32 = height.to_f32()
+    let contained: bool = b.minx >= 0.0f32 && b.miny >= 0.0f32 && b.maxx <= wf && b.maxy <= hf
+    (contained, Clip { left: 0.0f32, top: 0.0f32, right: wf, bottom: hf })
+}
+
+priv fn append_or_clip_line(p0: Pt, p1: Pt, contained: bool, clip: Clip, mut edges: Vec<Edge>) {
+    if contained {
+        match line_edge(p0, p1, 2i32) {
+            .Some(e) => edges.push(e),
+            .None => {},
+        }
+    } else {
+        clip_line_append(p0, p1, clip, mut edges)
+    }
+}
+
+
+@inline
+priv fn f32_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline
+priv fn f32_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// ---------------------------------------------------------------------------
+// Polygons: Vertical, Horizontal, Diamond
+
+priv fn poly_vertex(shape: bqr.Shape, cx: u64, cy: u64, idx: u64) -> Pt {
+    let cxf: f64 = cx.to_f64()
+    let cyf: f64 = cy.to_f64()
+    if shape is .Vertical {
+        let sx: f64 = cxf + 0.1f64
+        let sy: f64 = cyf
+        let x2: f64 = sx + 0.8f64
+        let y2: f64 = sy
+        let x3: f64 = x2
+        let y3: f64 = sy + 1.0f64
+        let x4: f64 = x3 + (-0.8f64)
+        let y4: f64 = y3
+        return pick_pt([pt(sx.to_f32(), sy.to_f32()), pt(x2.to_f32(), y2.to_f32()), pt(x3.to_f32(), y3.to_f32()), pt(x4.to_f32(), y4.to_f32())], idx)
+    }
+    if shape is .Horizontal {
+        let sx: f64 = cxf
+        let sy: f64 = cyf + 0.1f64
+        let x2: f64 = sx + 1.0f64
+        let y2: f64 = sy
+        let x3: f64 = x2
+        let y3: f64 = sy + 0.8f64
+        let x4: f64 = x3 + (-1.0f64)
+        let y4: f64 = y3
+        return pick_pt([pt(sx.to_f32(), sy.to_f32()), pt(x2.to_f32(), y2.to_f32()), pt(x3.to_f32(), y3.to_f32()), pt(x4.to_f32(), y4.to_f32())], idx)
+    }
+    // Diamond: M{cx}.5,{cy}l.5,.5l-.5,.5l-.5,-.5z
+    let sx: f64 = cxf + 0.5f64
+    let sy: f64 = cyf
+    let x2: f64 = sx + 0.5f64
+    let y2: f64 = sy + 0.5f64
+    let x3: f64 = x2 + (-0.5f64)
+    let y3: f64 = y2 + 0.5f64
+    let x4: f64 = x3 + (-0.5f64)
+    let y4: f64 = y3 + (-0.5f64)
+    pick_pt([pt(sx.to_f32(), sy.to_f32()), pt(x2.to_f32(), y2.to_f32()), pt(x3.to_f32(), y3.to_f32()), pt(x4.to_f32(), y4.to_f32())], idx)
+}
+
+priv fn poly_edges_append(q: bqr.QrCode, shape: bqr.Shape, margin: u64, factor: f32, width: u64, height: u64, mut edges: Vec<Edge>) {
+    let n: u64 = q.size()
+    let any: bool = false
+    let bx: BBox = bbox_empty(1.0e30f32)
+    let y: u64 = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                any = true
+                let i: u64 = 0u64
+                while i < 4u64 {
+                    bbox_add(mut bx, tf_pt(poly_vertex(shape, x + margin, y + margin, i), factor))
+                    i += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+    if !any { return }
+    let (contained, clip) = clip_for(bx, width, height)
+    y = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                let i: u64 = 0u64
+                while i < 4u64 {
+                    let j: u64 = if i == 3u64 { 0u64 } else { i + 1u64 }
+                    let p0: Pt = tf_pt(poly_vertex(shape, x + margin, y + margin, i), factor)
+                    let p1: Pt = tf_pt(poly_vertex(shape, x + margin, y + margin, j), factor)
+                    append_or_clip_line(p0, p1, contained, clip, mut edges)
+                    i += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Circle
+
+priv fn circle_edges_append(q: bqr.QrCode, margin: u64, factor: f32, width: u64, height: u64, mut edges: Vec<Edge>) {
+    let n: u64 = q.size()
+    let paths: Vec<CirclePath> = Vec.new()
+    let bx: BBox = bbox_empty(1.0e30f32)
+    let y: u64 = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                let cp: CirclePath = circle_path((x + margin).to_f64(), (y + margin).to_f64(), factor)
+                bbox_add(mut bx, cp.start)
+                let ci: u64 = 0u64
+                while ci < cp.n {
+                    let c: Cubic = cp.cubics[ci]
+                    let pts: [Pt; 4] = [c.p0, c.p1, c.p2, c.p3]
+                    let pi: u64 = 0u64
+                    while pi < 4u64 {
+                        bbox_add(mut bx, pts[pi])
+                        pi += 1u64
+                    }
+                    ci += 1u64
+                }
+                paths.push(cp)
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+    if paths.len() == 0u64 { return }
+    let (contained, clip) = clip_for(bx, width, height)
+    let pi: u64 = 0u64
+    while pi < paths.len() {
+        let cp: view CirclePath = match paths.get_view(pi) {
+            .Some(v) => v,
+            .None => { pi += 1u64; continue },
+        }
+        let ci: u64 = 0u64
+        while ci < cp.n {
+            let c: Cubic = cp.cubics[ci]
+            if contained {
+                let yp: Cubics = chop_cubic_y_extrema(c)
+                let j: u64 = 0u64
+                while j < yp.n {
+                    cubic_edges(yp.c[j], mut edges)
+                    j += 1u64
+                }
+            } else {
+                clip_cubic_append(c.p0, c.p1, c.p2, c.p3, clip, mut edges)
+            }
+            ci += 1u64
+        }
+        // implicit fill close line from arc end to move_to start
+        append_or_clip_line(cp.end, cp.start, contained, clip, mut edges)
+        pi += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RoundedSquare fill square and non-hairline stroke path
+
+priv fn round_box(cx: u64, cy: u64) -> (f32, f32, f32, f32) {
+    let cxf: f64 = cx.to_f64()
+    let cyf: f64 = cy.to_f64()
+    ((cxf + 0.2f64).to_f32(), (cxf + 0.8f64).to_f32(),
+     (cyf + 0.2f64).to_f32(), (cyf + 0.8f64).to_f32())
+}
+
+priv fn round_fill_vertices(cx: u64, cy: u64) -> [Pt; 4] {
+    let (x0, x1, y0, y1) = round_box(cx, cy)
+    [pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)]
+}
+
+priv fn round_fill_edges_append(q: bqr.QrCode, margin: u64, factor: f32, width: u64, height: u64, mut edges: Vec<Edge>) {
+    let n: u64 = q.size()
+    let any: bool = false
+    let bx: BBox = bbox_empty(1.0e30f32)
+    let y: u64 = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                any = true
+                let vs: [Pt; 4] = round_fill_vertices(x + margin, y + margin)
+                let i: u64 = 0u64
+                while i < 4u64 {
+                    bbox_add(mut bx, tf_pt(vs[i], factor))
+                    i += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+    if !any { return }
+    let (contained, clip) = clip_for(bx, width, height)
+    y = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                let vs: [Pt; 4] = round_fill_vertices(x + margin, y + margin)
+                let i: u64 = 0u64
+                while i < 4u64 {
+                    let j: u64 = if i == 3u64 { 0u64 } else { i + 1u64 }
+                    let p0: Pt = tf_pt(vs[i], factor)
+                    let p1: Pt = tf_pt(vs[j], factor)
+                    append_or_clip_line(p0, p1, contained, clip, mut edges)
+                    i += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+}
+
+@derive(Copy)
+priv struct Seg {
+    kind: u8 // 0 line, 1 quad
+    p0: Pt
+    p1: Pt
+    p2: Pt
+}
+
+priv fn corner_quads(px: f32, py: f32, bx: f32, by: f32, ax: f32, ay: f32) -> [Quad; 2] {
+    let r: f32 = 0.15f32
+    let w: f32 = 0.707106781f32
+    let scale: f32 = 1.0f32 / (1.0f32 + w)
+    let two_w: f32 = 2.0f32 * w
+    let half_scale: f32 = scale * 0.5f32
+    let p0x: f32 = px + r * bx
+    let p0y: f32 = py + r * by
+    let p1x: f32 = px + r * (bx + ax)
+    let p1y: f32 = py + r * (by + ay)
+    let p2x: f32 = px + r * ax
+    let p2y: f32 = py + r * ay
+    let mx: f32 = ((p0x + two_w * p1x) + p2x) * half_scale
+    let my: f32 = ((p0y + two_w * p1y) + p2y) * half_scale
+    let c1x: f32 = (p0x + w * p1x) * scale
+    let c1y: f32 = (p0y + w * p1y) * scale
+    let c2x: f32 = (w * p1x + p2x) * scale
+    let c2y: f32 = (w * p1y + p2y) * scale
+    // tiny-skia Conic chop + subdivide monotonic Y clamps
+    let start_y: f32 = p0y
+    let end_y: f32 = p2y
+    let between_orig: bool = (start_y - p1y) * (end_y - p1y) <= 0.0f32
+    if between_orig {
+        if !((start_y - my) * (end_y - my) <= 0.0f32) {
+            let da: f32 = std.f32.abs(my - start_y)
+            let db: f32 = std.f32.abs(my - end_y)
+            my = if da < db { start_y } else { end_y }
+        }
+        if !((start_y - c1y) * (my - c1y) <= 0.0f32) {
+            c1y = start_y
+        }
+        if !((my - c2y) * (end_y - c2y) <= 0.0f32) {
+            c2y = end_y
+        }
+    }
+    let p0: Pt = pt(p0x, p0y)
+    let p2: Pt = pt(p2x, p2y)
+    let m: Pt = pt(mx, my)
+    let c1: Pt = pt(c1x, c1y)
+    let c2: Pt = pt(c2x, c2y)
+    [Quad { p0, p1: c1, p2: m }, Quad { p0: m, p1: c2, p2 }]
+}
+
+priv fn round_outer_segments(cx: u64, cy: u64, factor: f32) -> [Seg; 12] {
+    let (x0, x1, y0, y1) = round_box(cx, cy)
+    let r: f32 = 0.15f32
+    let z: Seg = Seg { kind: 0u8, p0: pt(0.0f32, 0.0f32), p1: pt(0.0f32, 0.0f32), p2: pt(0.0f32, 0.0f32) }
+    let segs: [Seg; 12] = [z, z, z, z, z, z, z, z, z, z, z, z]
+    let start: Pt = tf_pt(pt(x0, y0 - r), factor)
+    let cur: Pt = start
+    let idx: u64 = 0u64
+    // top-right
+    let qs0: [Quad; 2] = corner_quads(x1, y0, 0.0f32, -1.0f32, 1.0f32, 0.0f32)
+    segs[idx] = Seg { kind: 0u8, p0: cur, p1: tf_pt(qs0[0].p0, factor), p2: z.p2 }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs0[0].p0, factor), p1: tf_pt(qs0[0].p1, factor), p2: tf_pt(qs0[0].p2, factor) }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs0[1].p0, factor), p1: tf_pt(qs0[1].p1, factor), p2: tf_pt(qs0[1].p2, factor) }
+    idx += 1u64
+    cur = tf_pt(qs0[1].p2, factor)
+    // bottom-right
+    let qs1: [Quad; 2] = corner_quads(x1, y1, 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+    segs[idx] = Seg { kind: 0u8, p0: cur, p1: tf_pt(qs1[0].p0, factor), p2: z.p2 }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs1[0].p0, factor), p1: tf_pt(qs1[0].p1, factor), p2: tf_pt(qs1[0].p2, factor) }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs1[1].p0, factor), p1: tf_pt(qs1[1].p1, factor), p2: tf_pt(qs1[1].p2, factor) }
+    idx += 1u64
+    cur = tf_pt(qs1[1].p2, factor)
+    // bottom-left
+    let qs2: [Quad; 2] = corner_quads(x0, y1, 0.0f32, 1.0f32, -1.0f32, 0.0f32)
+    segs[idx] = Seg { kind: 0u8, p0: cur, p1: tf_pt(qs2[0].p0, factor), p2: z.p2 }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs2[0].p0, factor), p1: tf_pt(qs2[0].p1, factor), p2: tf_pt(qs2[0].p2, factor) }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs2[1].p0, factor), p1: tf_pt(qs2[1].p1, factor), p2: tf_pt(qs2[1].p2, factor) }
+    idx += 1u64
+    cur = tf_pt(qs2[1].p2, factor)
+    // top-left
+    let qs3: [Quad; 2] = corner_quads(x0, y0, -1.0f32, 0.0f32, 0.0f32, -1.0f32)
+    segs[idx] = Seg { kind: 0u8, p0: cur, p1: tf_pt(qs3[0].p0, factor), p2: z.p2 }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs3[0].p0, factor), p1: tf_pt(qs3[0].p1, factor), p2: tf_pt(qs3[0].p2, factor) }
+    idx += 1u64
+    segs[idx] = Seg { kind: 1u8, p0: tf_pt(qs3[1].p0, factor), p1: tf_pt(qs3[1].p1, factor), p2: tf_pt(qs3[1].p2, factor) }
+    segs
+}
+
+priv fn round_inner_vertices(cx: u64, cy: u64) -> [Pt; 4] {
+    let cxf: f64 = cx.to_f64()
+    let cyf: f64 = cy.to_f64()
+    let x0: f32 = (cxf + 0.35f64).to_f32()
+    let x1: f32 = (cxf + 0.65f64).to_f32()
+    let y0: f32 = (cyf + 0.35f64).to_f32()
+    let y1: f32 = (cyf + 0.65f64).to_f32()
+    // reversed (counter-clockwise) so nonzero winding cuts the hole
+    [pt(x1, y0), pt(x0, y0), pt(x0, y1), pt(x1, y1)]
+}
+
+priv fn round_stroke_edges_append(q: bqr.QrCode, margin: u64, factor: f32, width: u64, height: u64, mut edges: Vec<Edge>) {
+    let n: u64 = q.size()
+    let any: bool = false
+    let bx: BBox = bbox_empty(1.0e30f32)
+    let y: u64 = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                any = true
+                let segs: [Seg; 12] = round_outer_segments(x + margin, y + margin, factor)
+                let si: u64 = 0u64
+                while si < 12u64 {
+                    let s: Seg = segs[si]
+                    if s.kind == 0u8 {
+                        bbox_add(mut bx, s.p0)
+                        bbox_add(mut bx, s.p1)
+                    } else {
+                        bbox_add(mut bx, s.p0)
+                        bbox_add(mut bx, s.p1)
+                        bbox_add(mut bx, s.p2)
+                    }
+                    si += 1u64
+                }
+                let iv: [Pt; 4] = round_inner_vertices(x + margin, y + margin)
+                let ii: u64 = 0u64
+                while ii < 4u64 {
+                    bbox_add(mut bx, tf_pt(iv[ii], factor))
+                    ii += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+    if !any { return }
+    let (contained, clip) = clip_for(bx, width, height)
+    y = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                let segs: [Seg; 12] = round_outer_segments(x + margin, y + margin, factor)
+                let si: u64 = 0u64
+                while si < 12u64 {
+                    let s: Seg = segs[si]
+                    if s.kind == 0u8 {
+                        append_or_clip_line(s.p0, s.p1, contained, clip, mut edges)
+                    } else {
+                        let qd: Quad = Quad { p0: s.p0, p1: s.p1, p2: s.p2 }
+                        if contained {
+                            let yp: Quads = chop_quad_y_extrema(qd)
+                            let j: u64 = 0u64
+                            while j < yp.n {
+                                quad_edges(yp.q[j], mut edges)
+                                j += 1u64
+                            }
+                        } else {
+                            clip_quad_append(s.p0, s.p1, s.p2, clip, mut edges)
+                        }
+                    }
+                    si += 1u64
+                }
+                let iv: [Pt; 4] = round_inner_vertices(x + margin, y + margin)
+                let ii: u64 = 0u64
+                while ii < 4u64 {
+                    let jj: u64 = if ii == 3u64 { 0u64 } else { ii + 1u64 }
+                    let p0: Pt = tf_pt(iv[ii], factor)
+                    let p1: Pt = tf_pt(iv[jj], factor)
+                    append_or_clip_line(p0, p1, contained, clip, mut edges)
+                    ii += 1u64
+                }
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RoundedSquare hairline stroke (factor <= 3.333...): tiny-skia hairline_aa for
+// the four axis-aligned square edges, with paint opacity scaled by stroke width.
+
+@inline
+priv fn fdot6_from_f32(x: f32) -> i32 { (x * 64.0f32).to_i32() }
+@inline
+priv fn fdot6_floor(x: i32) -> i32 { x >> 6i32 }
+@inline
+priv fn fdot6_ceil(x: i32) -> i32 { (x + 63i32) >> 6i32 }
+@inline
+priv fn small_scale(value: i32, dot6: i32) -> i32 { (value * dot6) >> 6i32 }
+
+priv fn hairline_paint(color: Rgba, factor: f32) -> Premul {
+    let coverage: f32 = 0.3f32 * factor
+    let new_alpha: i32 = if coverage == 1.0f32 {
+        255i32
+    } else {
+        let scale: i32 = (coverage * 256.0f32).to_i32()
+        (255i32 * scale) >> 8i32
+    }
+    let a0: f32 = color.a.to_f32() / 255.0f32
+    let op: f32 = new_alpha.to_f32() / 255.0f32
+    let a1: f32 = a0 * op
+    if a1 < 0.0f32 { a1 = 0.0f32 }
+    if a1 > 1.0f32 { a1 = 1.0f32 }
+    if a1 == 1.0f32 {
+        return Premul { r: color.r, g: color.g, b: color.b, a: 255u8 }
+    }
+    let rf: f32 = color.r.to_f32() / 255.0f32
+    let gf: f32 = color.g.to_f32() / 255.0f32
+    let bf: f32 = color.b.to_f32() / 255.0f32
+    let pr: f32 = rf * a1
+    let pg: f32 = gf * a1
+    let pb: f32 = bf * a1
+    let ur: u16 = (pr * 255.0f32 + 0.5f32).to_i32().to_u16()
+    let ug: u16 = (pg * 255.0f32 + 0.5f32).to_i32().to_u16()
+    let ub: u16 = (pb * 255.0f32 + 0.5f32).to_i32().to_u16()
+    let ua: u16 = (a1 * 255.0f32 + 0.5f32).to_i32().to_u16()
+    Premul { r: ur.to_u8(), g: ug.to_u8(), b: ub.to_u8(), a: ua.to_u8() }
+}
+
+priv fn hair_blit_rect(mut pixels: Vec<u8>, width: u64, height: u64, x: i32, y: i32, w: i32, h: i32, alpha: i32, src: Premul) {
+    if alpha == 0i32 { return }
+    let a: u8 = alpha.to_u8()
+    let yy: i32 = y
+    while yy < y + h {
+        if yy >= 0i32 && yy.to_u64() < height {
+            let xx: i32 = x
+            while xx < x + w {
+                if xx >= 0i32 && xx.to_u64() < width {
+                    let idx: u64 = yy.to_u64() * width + xx.to_u64()
+                    let d: Premul = get_px(pixels.view_of(), idx)
+                    put_px(mut pixels.view_of_mut(), idx, blend_cov(d, src, a))
+                }
+                xx += 1i32
+            }
+        }
+        yy += 1i32
+    }
+}
+
+priv fn hair_call_hline(mut pixels: Vec<u8>, width: u64, height: u64, x_in: i32, y: i32, count_in: i32, alpha: i32, src: Premul) {
+    if y < 0i32 || y.to_u64() >= height { return }
+    let x: i32 = x_in
+    let count: i32 = count_in
+    if x < 0i32 {
+        count += x
+        x = 0i32
+    }
+    let w_i: i32 = width.to_i32()
+    if x + count > w_i { count = w_i - x }
+    if count <= 0i32 { return }
+    hair_blit_rect(mut pixels, width, height, x, y, count, 1i32, alpha, src)
+}
+
+priv fn hair_hline_cap(mut pixels: Vec<u8>, width: u64, height: u64, x: i32, fy_in: i32, mod64: i32, src: Premul) -> i32 {
+    let fy: i32 = fy_in + 32768i32
+    if fy < 0i32 { fy = 0i32 }
+    let y: i32 = fy >> 16i32
+    let a: i32 = (fy >> 8i32) & 255i32
+    let ma: i32 = small_scale(a, mod64)
+    if ma != 0i32 { hair_call_hline(mut pixels, width, height, x, y, 1i32, ma, src) }
+    let mb: i32 = small_scale(255i32 - a, mod64)
+    if mb != 0i32 && y > 0i32 { hair_call_hline(mut pixels, width, height, x, y - 1i32, 1i32, mb, src) }
+    fy - 32768i32
+}
+
+priv fn hair_hline_line(mut pixels: Vec<u8>, width: u64, height: u64, x: i32, stopx: i32, fy_in: i32, src: Premul) -> i32 {
+    let count: i32 = stopx - x
+    if count <= 0i32 { return fy_in }
+    let fy: i32 = fy_in + 32768i32
+    if fy < 0i32 { fy = 0i32 }
+    let y: i32 = fy >> 16i32
+    let a: i32 = (fy >> 8i32) & 255i32
+    if a != 0i32 { hair_call_hline(mut pixels, width, height, x, y, count, a, src) }
+    let b: i32 = 255i32 - a
+    if b != 0i32 && y > 0i32 { hair_call_hline(mut pixels, width, height, x, y - 1i32, count, b, src) }
+    fy - 32768i32
+}
+
+priv fn hair_vline_cap(mut pixels: Vec<u8>, width: u64, height: u64, y: i32, fx_in: i32, mod64: i32, src: Premul) -> i32 {
+    let fx: i32 = fx_in + 32768i32
+    if fx < 0i32 { fx = 0i32 }
+    let x: i32 = fx >> 16i32
+    let a: i32 = (fx >> 8i32) & 255i32
+    let ma: i32 = small_scale(a, mod64)
+    if ma != 0i32 { hair_blit_rect(mut pixels, width, height, x, y, 1i32, 1i32, ma, src) }
+    let mb: i32 = small_scale(255i32 - a, mod64)
+    if mb != 0i32 {
+        let x2: i32 = if x > 1i32 { x - 1i32 } else { 0i32 }
+        hair_blit_rect(mut pixels, width, height, x2, y, 1i32, 1i32, mb, src)
+    }
+    fx - 32768i32
+}
+
+priv fn hair_vline_line(mut pixels: Vec<u8>, width: u64, height: u64, y: i32, stopy: i32, fx_in: i32, src: Premul) -> i32 {
+    let h: i32 = stopy - y
+    if h <= 0i32 { return fx_in }
+    let fx: i32 = fx_in + 32768i32
+    if fx < 0i32 { fx = 0i32 }
+    let x: i32 = fx >> 16i32
+    let a: i32 = (fx >> 8i32) & 255i32
+    if a != 0i32 { hair_blit_rect(mut pixels, width, height, x, y, 1i32, h, a, src) }
+    let b: i32 = 255i32 - a
+    if b != 0i32 {
+        let x2: i32 = if x > 1i32 { x - 1i32 } else { 0i32 }
+        hair_blit_rect(mut pixels, width, height, x2, y, 1i32, h, b, src)
+    }
+    fx - 32768i32
+}
+
+priv fn hairline_edge(
+    mut pixels: Vec<u8>, width: u64, height: u64,
+    ux0: f32, uy0: f32, ux1: f32, uy1: f32, factor: f32, src: Premul,
+) {
+    let x0: i32 = fdot6_from_f32(ux0 * factor)
+    let y0: i32 = fdot6_from_f32(uy0 * factor)
+    let x1: i32 = fdot6_from_f32(ux1 * factor)
+    let y1: i32 = fdot6_from_f32(uy1 * factor)
+    let w_i: i32 = width.to_i32()
+    let h_i: i32 = height.to_i32()
+    if abs_i32(x1 - x0) > abs_i32(y1 - y0) {
+        // horizontal
+        if x0 > x1 {
+            let tx: i32 = x0
+            x0 = x1
+            x1 = tx
+            let ty: i32 = y0
+            y0 = y1
+            y1 = ty
+        }
+        let istart: i32 = fdot6_floor(x0)
+        let istop: i32 = fdot6_ceil(x1)
+        let fstart: i32 = x0 * 0i32 // placeholder; set below
+        fstart = y0 << 10i32
+        let scale_start: i32 = 0i32
+        let scale_stop: i32 = 0i32
+        if istop - istart == 1i32 {
+            scale_start = x1 - x0
+            scale_stop = 0i32
+        } else {
+            scale_start = 64i32 - (x0 & 63i32)
+            scale_stop = x1 & 63i32
+        }
+        if istart >= w_i || istop <= 0i32 { return }
+        if istart < 0i32 {
+            istart = 0i32
+            scale_start = 64i32
+            if istop - istart == 1i32 {
+                scale_start = ((x1 - 1i32) & 63i32) + 1i32
+                scale_stop = 0i32
+            }
+        }
+        if istop > w_i {
+            istop = w_i
+            scale_stop = 0i32
+        }
+        if istart == istop { return }
+        let top: i32 = (fstart - 32768i32) >> 16i32
+        let bottom: i32 = (fstart + 32768i32 + 65535i32) >> 16i32
+        if top - 1i32 >= h_i || bottom + 1i32 <= 0i32 { return }
+        fstart = hair_hline_cap(mut pixels, width, height, istart, fstart, scale_start, src)
+        istart += 1i32
+        let full: i32 = istop - istart - (if scale_stop > 0i32 { 1i32 } else { 0i32 })
+        if full > 0i32 {
+            fstart = hair_hline_line(mut pixels, width, height, istart, istart + full, fstart, src)
+        }
+        if scale_stop > 0i32 {
+            let _ = hair_hline_cap(mut pixels, width, height, istop - 1i32, fstart, scale_stop, src)
+        }
+    } else {
+        // vertical
+        if y0 > y1 {
+            let tx: i32 = x0
+            x0 = x1
+            x1 = tx
+            let ty: i32 = y0
+            y0 = y1
+            y1 = ty
+        }
+        let istart: i32 = fdot6_floor(y0)
+        let istop: i32 = fdot6_ceil(y1)
+        let fstart: i32 = x0 << 10i32
+        let scale_start: i32 = 0i32
+        let scale_stop: i32 = 0i32
+        if istop - istart == 1i32 {
+            scale_start = y1 - y0
+            scale_stop = 0i32
+        } else {
+            scale_start = 64i32 - (y0 & 63i32)
+            scale_stop = y1 & 63i32
+        }
+        if istart >= h_i || istop <= 0i32 { return }
+        if istart < 0i32 {
+            istart = 0i32
+            scale_start = 64i32
+            if istop - istart == 1i32 {
+                scale_start = ((y1 - 1i32) & 63i32) + 1i32
+                scale_stop = 0i32
+            }
+        }
+        if istop > h_i {
+            istop = h_i
+            scale_stop = 0i32
+        }
+        if istart == istop { return }
+        let left: i32 = (fstart - 32768i32) >> 16i32
+        let right: i32 = (fstart + 32768i32 + 65535i32) >> 16i32
+        if left - 1i32 >= w_i || right + 1i32 <= 0i32 { return }
+        fstart = hair_vline_cap(mut pixels, width, height, istart, fstart, scale_start, src)
+        istart += 1i32
+        let full: i32 = istop - istart - (if scale_stop > 0i32 { 1i32 } else { 0i32 })
+        if full > 0i32 {
+            fstart = hair_vline_line(mut pixels, width, height, istart, istart + full, fstart, src)
+        }
+        if scale_stop > 0i32 {
+            let _ = hair_vline_cap(mut pixels, width, height, istop - 1i32, fstart, scale_stop, src)
+        }
+    }
+}
+
+priv fn abs_i32(x: i32) -> i32 { if x < 0i32 { -x } else { x } }
+
+priv fn round_hairline_stroke(q: bqr.QrCode, color: Rgba, margin: u64, factor: f32, width: u64, height: u64, mut pixels: Vec<u8>) {
+    let src: Premul = hairline_paint(color, factor)
+    let n: u64 = q.size()
+    // tiny-skia scan::hairline::stroke_path_impl bounds gate (Butt cap -> cap_out 1)
+    let any: bool = false
+    let minx: f32 = 3.4028234e38f32
+    let miny: f32 = 3.4028234e38f32
+    let maxx: f32 = -3.4028234e38f32
+    let maxy: f32 = -3.4028234e38f32
+    let by: u64 = 0u64
+    while by < n {
+        let bwi: u64 = 0u64
+        while bwi < bqr.ROW_WORDS {
+            let blive: u64 = row_dark_bits(q, n, by, bwi)
+            let bbits: u64 = blive
+            while bbits != 0u64 {
+                let bx: u64 = bwi * 64u64 + std.u64.trailing_zeros(bbits)
+                bbits &= bbits - 1u64
+                any = true
+                let cxf: f64 = (bx + margin).to_f64()
+                let cyf: f64 = (by + margin).to_f64()
+                let vx0: f32 = (cxf + 0.2f64).to_f32() * factor
+                let vx1: f32 = (cxf + 0.8f64).to_f32() * factor
+                let vy0: f32 = (cyf + 0.2f64).to_f32() * factor
+                let vy1: f32 = (cyf + 0.8f64).to_f32() * factor
+                if vx0 < minx { minx = vx0 }
+                if vx1 < minx { minx = vx1 }
+                if vy0 < miny { miny = vy0 }
+                if vy1 < miny { miny = vy1 }
+                if vx0 > maxx { maxx = vx0 }
+                if vx1 > maxx { maxx = vx1 }
+                if vy0 > maxy { maxy = vy0 }
+                if vy1 > maxy { maxy = vy1 }
+            }
+            bwi += 1u64
+        }
+        by += 1u64
+    }
+    if !any { return }
+    let out_left: f32 = minx - 1.0f32
+    let out_top: f32 = miny - 1.0f32
+    let out_right: f32 = maxx + 1.0f32
+    let out_bottom: f32 = maxy + 1.0f32
+    if !out_left.is_finite() || !out_top.is_finite() || !out_right.is_finite() || !out_bottom.is_finite() { return }
+    // Rect::round_out: floor pos, at least 1 ceil size
+    let ib_left: i32 = std.f32.floor(out_left).to_i32()
+    let ib_top: i32 = std.f32.floor(out_top).to_i32()
+    let wf: f32 = out_right - out_left
+    let hf: f32 = out_bottom - out_top
+    let ib_w: i32 = std.f32.ceil(wf).to_i32()
+    let ib_h: i32 = std.f32.ceil(hf).to_i32()
+    if ib_w < 1i32 { ib_w = 1i32 }
+    if ib_h < 1i32 { ib_h = 1i32 }
+    let clip_w: i32 = width.to_i32()
+    let clip_h: i32 = height.to_i32()
+    let ib_right: i32 = ib_left + ib_w
+    let ib_bottom: i32 = ib_top + ib_h
+    if ib_right <= 0i32 || ib_left >= clip_w || ib_bottom <= 0i32 || ib_top >= clip_h { return }
+    let contained: bool = ib_left >= 0i32 && ib_top >= 0i32 && ib_right <= clip_w && ib_bottom <= clip_h
+    if !contained {
+        // clip.inset(1,1) returns None when width or height <= 2
+        if clip_w <= 2i32 || clip_h <= 2i32 { return }
+    }
+    let y: u64 = 0u64
+    while y < n {
+        let wi: u64 = 0u64
+        while wi < bqr.ROW_WORDS {
+            let live: u64 = row_dark_bits(q, n, y, wi)
+            while live != 0u64 {
+                let x: u64 = wi * 64u64 + std.u64.trailing_zeros(live)
+                live &= live - 1u64
+                let cxf: f64 = (x + margin).to_f64()
+                let cyf: f64 = (y + margin).to_f64()
+                let x0: f32 = (cxf + 0.2f64).to_f32()
+                let x1: f32 = (cxf + 0.8f64).to_f32()
+                let y0: f32 = (cyf + 0.2f64).to_f32()
+                let y1: f32 = (cyf + 0.8f64).to_f32()
+                // path order: top, right, bottom, left, close
+                hairline_edge(mut pixels, width, height, x0, y0, x1, y0, factor, src)
+                hairline_edge(mut pixels, width, height, x1, y0, x1, y1, factor, src)
+                hairline_edge(mut pixels, width, height, x1, y1, x0, y1, factor, src)
+                hairline_edge(mut pixels, width, height, x0, y1, x0, y0, factor, src)
+            }
+            wi += 1u64
+        }
+        y += 1u64
+    }
+}

@@ -1,0 +1,18 @@
+namespace bqr
+
+// Ported from fast_qr v0.15.0 src/tests/colors.rs (MIT).
+// Origin: https://github.com/erwanvivien/fast_qr commit c586d9193a7fa80410fe6e0509f9770709e8aeec
+// Same names, inputs and expected values; parse_hex_color is the same private helper.
+
+test "parse_hex_color_accepts_valid_colors" {
+    assert parse_hex_color("#000000") == .Some([0u8, 0u8, 0u8, 255u8])
+    assert parse_hex_color("ff8000") == .Some([255u8, 128u8, 0u8, 255u8])
+    assert parse_hex_color("#FF800080") == .Some([255u8, 128u8, 0u8, 128u8])
+}
+
+test "parse_hex_color_rejects_invalid_colors" {
+    let bad: [str; 9] = ["", "#", "red", "#zz0000", "#12345", "#1234567", "#ééé", "#€€", "#+1+2+3"]
+    for b in 0..9u64 {
+        assert parse_hex_color(bad[b]) == .None
+    }
+}

@@ -1,0 +1,9 @@
+.blood/
+/build/
+/out/
+target/
+*.o
+perf.data*
+*.bin
+__pycache__/
+/dist/

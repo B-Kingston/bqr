@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Check tag against package versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Tag equals version in every package.blood
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          found=0
+          while IFS= read -r -d '' file; do
+            package_version=$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1)
+            if [ -z "$package_version" ]; then
+              echo "::error::$file has no version"
+              exit 1
+            fi
+            if [ "$package_version" != "$version" ]; then
+              echo "::error::$file says version \"$package_version\", but tag is $GITHUB_REF_NAME (expected \"$version\")"
+              exit 1
+            fi
+            found=$((found + 1))
+          done < <(find . -path ./.git -prune -o -path ./.blood -prune -o -name package.blood -print0 | sort -z)
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no package.blood files found"
+            exit 1
+          fi
+          echo "all $found package.blood versions are $version"
+
+  ci:
+    name: CI
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish GitHub release
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Collect release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" '
+            index($0, "## [" ver "]") == 1 { found = 1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if ! [ -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+
+      # ----------------------------------------------------------------------
+      # Future C and WebAssembly builds go here, before the checksum step.
+      # Put their files in dist/ (Blood users install from the tag, so do not
+      # attach compiler binaries or a Blood executable here).
+      # ----------------------------------------------------------------------
+
+      - name: SHA-256 sums for any release files
+        run: |
+          set -euo pipefail
+          if compgen -G 'dist/*' >/dev/null; then
+            (cd dist && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt")
+            cp "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          fi
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=()
+          if compgen -G 'dist/*' >/dev/null; then
+            while IFS= read -r -d '' file; do
+              assets+=("$file")
+            done < <(find dist -maxdepth 1 -type f -print0 | sort -z)
+          fi
+          if [ -f SHA256SUMS.txt ]; then
+            assets+=("SHA256SUMS.txt")
+          fi
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

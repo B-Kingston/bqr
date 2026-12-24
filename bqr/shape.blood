@@ -1,0 +1,91 @@
+namespace bqr
+
+
+/// A shape used to draw each dark module. `Command` is a custom module function
+/// taking `(y, x, module)` and returning the SVG path command text, like fast_qr's
+/// `Shape::Command(ModuleFunction)`. SVG writers call custom functions layer by
+/// layer (all dark modules of one layer in row order, then the next layer), while
+/// fast_qr interleaves layers module by module. Without observable side effects
+/// the text is identical; a side-effecting function can see a different call order.
+@derive(Copy)
+pub enum Shape {
+    Square
+    Circle
+    RoundedSquare
+    Vertical
+    Horizontal
+    Diamond
+    Command(fn(u64, u64, Module) -> str)
+}
+
+/// The shape of the image's background rectangle.
+@derive(Copy, Eq, Ord, Show)
+pub enum ImageBackgroundShape {
+    Square
+    Circle
+    RoundedSquare
+}
+
+/// Parses a shape name case-insensitively as in fast_qr's `From<String> for Shape`;
+/// an unknown name is `Square`.
+pub fn Shape.from_text(s: str) -> Shape {
+    // ASCII lowering, not std.text.lower: Rust's to_lowercase turns U+0130
+    // ("İ") into "i" + combining dot, so "CİRCLE" is Square in fast_qr. Over all
+    // Unicode scalar values, the only non-ASCII character whose full lowercase
+    // is pure ASCII is U+212A KELVIN SIGN -> "k", which no shape name uses, so
+    // ASCII case-insensitive matching equals fast_qr's match on to_lowercase.
+    if std.text.eq_ignore_ascii_case(s, "circle") {
+        .Circle
+    } else if std.text.eq_ignore_ascii_case(s, "rounded_square") {
+        .RoundedSquare
+    } else if std.text.eq_ignore_ascii_case(s, "vertical") {
+        .Vertical
+    } else if std.text.eq_ignore_ascii_case(s, "horizontal") {
+        .Horizontal
+    } else if std.text.eq_ignore_ascii_case(s, "diamond") {
+        .Diamond
+    } else {
+        .Square
+    }
+}
+
+/// The name fast_qr returns for a shape, or `"command"` for a custom shape.
+pub fn Shape.name(shape: Shape) -> str {
+    if Shape.is_command(shape) {
+        return "command"
+    }
+    match shape {
+        .Square => "square",
+        .Circle => "circle",
+        .RoundedSquare => "rounded_square",
+        .Vertical => "vertical",
+        .Horizontal => "horizontal",
+        .Diamond => "diamond",
+        _ => "command",
+    }
+}
+
+/// Parses an image background shape name case-insensitively; unknown is `Square`.
+pub fn ImageBackgroundShape.from_text(s: str) -> ImageBackgroundShape {
+    if std.text.eq_ignore_ascii_case(s, "circle") {
+        .Circle
+    } else if std.text.eq_ignore_ascii_case(s, "rounded_square") {
+        .RoundedSquare
+    } else {
+        .Square
+    }
+}
+
+/// The name of an image background shape.
+pub fn ImageBackgroundShape.name(shape: ImageBackgroundShape) -> str {
+    match shape {
+        .Square => "square",
+        .Circle => "circle",
+        .RoundedSquare => "rounded_square",
+    }
+}
+
+/// Whether `shape` is the custom function variant, which needs the general path.
+priv fn Shape.is_command(shape: Shape) -> bool {
+    shape is .Command(_)
+}

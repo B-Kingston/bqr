@@ -1,0 +1,785 @@
+namespace bqr.image
+
+// Tests for the svgtypes 0.15.3 colour grammar port. Upstream test names below
+// are from svgtypes 0.15.3 (color.rs, paint.rs, number.rs, funciri.rs):
+// Copyright 2018/2021 the SVG Types Authors, SPDX-License-Identifier: Apache-2.0 OR MIT.
+// Expected values and inputs are taken from those test modules; errors are checked
+// as `.None` because this port exposes Option<Rgba> instead of svgtypes::Error.
+
+priv fn ct_expect(opt: Option<Rgba>, r: u8, g: u8, b: u8, a: u8) {
+    let c: Rgba = match opt {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert c.r == r && c.g == g && c.b == b && c.a == a
+}
+
+priv fn ct_color(text: str, r: u8, g: u8, b: u8, a: u8) {
+    ct_expect(parse_color_text(text), r, g, b, a)
+}
+
+priv fn ct_num(text: str) -> Option<f64> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    parse_number(mut s)
+}
+
+priv fn ct_parse_iri(mut s: Stream) -> Option<str> {
+    s_skip_spaces(mut s)
+    if s_curr(s) != .Some('#') { return .None }
+    s.pos += 1u64
+    let start: u64 = s.pos
+    while s.pos < s.text.len() && s.text.byte(s.pos) != ' ' {
+        s.pos += 1u64
+    }
+    if s.pos == start { return .None }
+    .Some(s.text[start..s.pos].clone())
+}
+
+priv fn ct_iri_stream(text: str) -> Option<str> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    ct_parse_iri(mut s)
+}
+
+priv fn ct_iri_from_str(text: str) -> Option<str> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    let link: str = ct_parse_iri(mut s)?
+    s_skip_spaces(mut s)
+    if !s_at_end(s) { return .None }
+    .Some(link)
+}
+
+priv fn ct_funciri_stream(text: str) -> Option<str> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    parse_func_iri(mut s)
+}
+
+priv fn ct_funciri_from_str(text: str) -> Option<str> {
+    let s: Stream = Stream { text: text.clone(), pos: 0u64 }
+    let link: str = parse_func_iri(mut s)?
+    s_skip_spaces(mut s)
+    if !s_at_end(s) { return .None }
+    .Some(link)
+}
+
+test "svgtypes color::tests::rrggbb" { ct_color("#ff0000", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rrggbb_upper" { ct_color("#FF0000", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rgb_hex" { ct_color("#f00", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rrggbbaa" { ct_color("#ff0000ff", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rrggbbaa_upper" { ct_color("#FF0000FF", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rgba_hex" { ct_color("#f00f", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rrggbb_spaced" { ct_color("  #ff0000  ", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric" { ct_color("rgb(254, 203, 231)", 254u8, 203u8, 231u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_spaced" { ct_color(" rgb( 77 , 77 , 77 ) ", 77u8, 77u8, 77u8, 255u8) }
+test "svgtypes color::tests::rgb_percentage" { ct_color("rgb(50%, 50%, 50%)", 128u8, 128u8, 128u8, 255u8) }
+test "svgtypes color::tests::rgb_percentage_overflow" { ct_color("rgb(140%, -10%, 130%)", 255u8, 0u8, 255u8, 255u8) }
+test "svgtypes color::tests::rgb_percentage_float" { ct_color("rgb(33.333%,46.666%,93.333%)", 85u8, 119u8, 238u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_upper_case" { ct_color("RGB(254, 203, 231)", 254u8, 203u8, 231u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_mixed_case" { ct_color("RgB(254, 203, 231)", 254u8, 203u8, 231u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_red_float" { ct_color("rgb(3.141592653, 110, 201)", 3u8, 110u8, 201u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_green_float" { ct_color("rgb(254, 150.829521289232389, 210)", 254u8, 151u8, 210u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_blue_float" { ct_color("rgb(96, 255, 0.2)", 96u8, 255u8, 0u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_all_float" { ct_color("rgb(0.0, 129.82, 231.092)", 0u8, 130u8, 231u8, 255u8) }
+test "svgtypes color::tests::rgb_numeric_all_float_with_alpha" { ct_color("rgb(0.0, 129.82, 231.092, 0.5)", 0u8, 130u8, 231u8, 128u8) }
+test "svgtypes color::tests::rgb_numeric_all_float_overflow" { ct_color("rgb(290.2, 255.9, 300.0)", 255u8, 255u8, 255u8, 255u8) }
+test "svgtypes color::tests::name_red" { ct_color("red", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::name_red_spaced" { ct_color(" red ", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::name_red_upper_case" { ct_color("RED", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::name_red_mixed_case" { ct_color("ReD", 255u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::name_cornflowerblue" { ct_color("cornflowerblue", 100u8, 149u8, 237u8, 255u8) }
+test "svgtypes color::tests::transparent" { ct_color("transparent", 0u8, 0u8, 0u8, 0u8) }
+test "svgtypes color::tests::rgba_half" { ct_color("rgba(10, 20, 30, 0.5)", 10u8, 20u8, 30u8, 128u8) }
+test "svgtypes color::tests::rgba_numeric_red_float" { ct_color("rgba(3.141592653, 110, 201, 1.0)", 3u8, 110u8, 201u8, 255u8) }
+test "svgtypes color::tests::rgba_numeric_all_float" { ct_color("rgba(0.0, 129.82, 231.092, 1.5)", 0u8, 130u8, 231u8, 255u8) }
+test "svgtypes color::tests::rgba_negative" { ct_color("rgba(10, 20, 30, -2)", 10u8, 20u8, 30u8, 0u8) }
+test "svgtypes color::tests::rgba_large_alpha" { ct_color("rgba(10, 20, 30, 2)", 10u8, 20u8, 30u8, 255u8) }
+test "svgtypes color::tests::rgb_with_alpha" { ct_color("rgb(10, 20, 30, 0.5)", 10u8, 20u8, 30u8, 128u8) }
+test "svgtypes color::tests::hsl_green" { ct_color("hsl(120, 100%, 75%)", 128u8, 255u8, 128u8, 255u8) }
+test "svgtypes color::tests::hsl_yellow" { ct_color("hsl(60, 100%, 50%)", 255u8, 255u8, 0u8, 255u8) }
+test "svgtypes color::tests::hsl_hue_360" { ct_color("hsl(360, 100%, 100%)", 255u8, 255u8, 255u8, 255u8) }
+test "svgtypes color::tests::hsl_out_of_bounds" { ct_color("hsl(800, 150%, -50%)", 0u8, 0u8, 0u8, 255u8) }
+test "svgtypes color::tests::hsla_green" { ct_color("hsla(120, 100%, 75%, 0.5)", 128u8, 255u8, 128u8, 128u8) }
+test "svgtypes color::tests::hsl_with_alpha" { ct_color("hsl(120, 100%, 75%, 0.5)", 128u8, 255u8, 128u8, 128u8) }
+test "svgtypes color::tests::hsl_to_rgb_red_round_up" { ct_color("hsl(230, 57%, 54%)", 71u8, 93u8, 205u8, 255u8) }
+test "svgtypes color::tests::hsl_with_hue_float" { ct_color("hsl(120.152, 100%, 75%)", 128u8, 255u8, 128u8, 255u8) }
+test "svgtypes color::tests::hsla_with_hue_float" { ct_color("hsla(120.152, 100%, 75%, 0.5)", 128u8, 255u8, 128u8, 128u8) }
+
+// Upstream expects an error message; each of these is invalid.
+test "svgtypes color::tests::not_a_color_1" { assert parse_color_text("text").is_none() }
+test "svgtypes color::tests::icc_color_not_supported_1" { assert parse_color_text("#CD853F icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)").is_none() }
+test "svgtypes color::tests::icc_color_not_supported_2" { assert parse_color_text("red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)").is_none() }
+test "svgtypes color::tests::invalid_input_1" { assert parse_color_text("rgb(-0\u{d}").is_none() }
+test "svgtypes color::tests::invalid_input_2" { assert parse_color_text("#9ߞpx! ;").is_none() }
+test "svgtypes color::tests::rgba_with_percent_alpha" { assert parse_color_text("rgba(10, 20, 30, 5%)").is_none() }
+test "svgtypes color::tests::rgb_mixed_units" { assert parse_color_text("rgb(140%, -10mm, 130pt)").is_none() }
+
+// Paint::from_str + usvg fill/stroke behaviour.
+test "svgtypes paint::parse_1" {
+    assert parse_fill("none").is_none()
+    assert parse_stroke("none").is_none()
+}
+test "svgtypes paint::parse_2" {
+    assert parse_fill("  none   ").is_none()
+    assert parse_stroke("  none   ").is_none()
+}
+test "svgtypes paint::parse_3" {
+    // Paint::Inherit paints nothing after svgtree's exact-`inherit` resolution.
+    assert parse_fill(" inherit ").is_none()
+    assert parse_stroke(" inherit ").is_none()
+}
+test "svgtypes paint::parse_4" {
+    ct_expect(parse_fill(" currentColor "), 0u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke(" currentColor "), 0u8, 0u8, 0u8, 255u8)
+}
+test "svgtypes paint::parse_5" {
+    ct_expect(parse_fill(" red "), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke(" red "), 255u8, 0u8, 0u8, 255u8)
+}
+test "svgtypes paint::parse_6" {
+    assert parse_fill(" url(#qwe) ").is_none()
+    assert parse_stroke(" url(#qwe) ").is_none()
+}
+test "svgtypes paint::parse_7" {
+    assert parse_fill(" url(#qwe) none ").is_none()
+    assert parse_stroke(" url(#qwe) none ").is_none()
+}
+test "svgtypes paint::parse_8" {
+    ct_expect(parse_fill(" url(#qwe) currentColor "), 0u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke(" url(#qwe) currentColor "), 0u8, 0u8, 0u8, 255u8)
+}
+test "svgtypes paint::parse_9" {
+    ct_expect(parse_fill(" url(#qwe) red "), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke(" url(#qwe) red "), 255u8, 0u8, 0u8, 255u8)
+}
+test "svgtypes paint::parse_err_1" {
+    ct_expect(parse_fill("qwe"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("qwe").is_none()
+}
+test "svgtypes paint::parse_err_2" {
+    ct_expect(parse_fill("red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)").is_none()
+}
+
+test "svgtypes number::tests::parse_1" {
+    let v: f64 = match ct_num("0") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.0
+}
+test "svgtypes number::tests::parse_2" {
+    let v: f64 = match ct_num("1") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 1.0
+}
+test "svgtypes number::tests::parse_3" {
+    let v: f64 = match ct_num("-1") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -1.0
+}
+test "svgtypes number::tests::parse_4" {
+    let v: f64 = match ct_num(" -1 ") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -1.0
+}
+test "svgtypes number::tests::parse_5" {
+    let v: f64 = match ct_num("  1  ") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 1.0
+}
+test "svgtypes number::tests::parse_6" {
+    let v: f64 = match ct_num(".4") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.4
+}
+test "svgtypes number::tests::parse_7" {
+    let v: f64 = match ct_num("-.4") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -0.4
+}
+test "svgtypes number::tests::parse_8" {
+    let v: f64 = match ct_num("-.4text") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -0.4
+}
+test "svgtypes number::tests::parse_9" {
+    let v: f64 = match ct_num("-.01 text") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -0.01
+}
+test "svgtypes number::tests::parse_10" {
+    let v: f64 = match ct_num("-.01 4") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == -0.01
+}
+test "svgtypes number::tests::parse_11" {
+    let v: f64 = match ct_num(".0000000000008") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.0000000000008
+}
+test "svgtypes number::tests::parse_12" {
+    let v: f64 = match ct_num("1000000000000") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 1000000000000.0
+}
+test "svgtypes number::tests::parse_13" {
+    let v: f64 = match ct_num("123456.123456") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 123456.123456
+}
+test "svgtypes number::tests::parse_14" {
+    let v: f64 = match ct_num("+10") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 10.0
+}
+test "svgtypes number::tests::parse_15" {
+    let v: f64 = match ct_num("1e2") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 100.0
+}
+test "svgtypes number::tests::parse_16" {
+    let v: f64 = match ct_num("1e+2") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 100.0
+}
+test "svgtypes number::tests::parse_17" {
+    let v: f64 = match ct_num("1E2") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 100.0
+}
+test "svgtypes number::tests::parse_18" {
+    let v: f64 = match ct_num("1e-2") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.01
+}
+test "svgtypes number::tests::parse_19" {
+    let v: f64 = match ct_num("1ex") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 1.0
+}
+test "svgtypes number::tests::parse_20" {
+    let v: f64 = match ct_num("1em") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 1.0
+}
+test "svgtypes number::tests::parse_21" {
+    let v: f64 = match ct_num("12345678901234567890") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 12345678901234567000.0
+}
+test "svgtypes number::tests::parse_22" {
+    let v: f64 = match ct_num("0.") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.0
+}
+test "svgtypes number::tests::parse_23" {
+    let v: f64 = match ct_num("1.3e-2") {
+        .Some(x) => x
+        .None => -1.0
+    }
+    assert v == 0.013
+}
+test "svgtypes number::tests::parse_err_1" { assert ct_num("q").is_none() }
+test "svgtypes number::tests::parse_err_2" { assert ct_num("").is_none() }
+test "svgtypes number::tests::parse_err_3" { assert ct_num("-").is_none() }
+test "svgtypes number::tests::parse_err_4" { assert ct_num("+").is_none() }
+test "svgtypes number::tests::parse_err_5" { assert ct_num("-q").is_none() }
+test "svgtypes number::tests::parse_err_6" { assert ct_num(".").is_none() }
+test "svgtypes number::tests::parse_err_7" { assert ct_num("99999999e99999999").is_none() }
+test "svgtypes number::tests::parse_err_8" { assert ct_num("-99999999e99999999").is_none() }
+
+test "svgtypes funciri::tests::parse_iri_1" { assert ct_iri_from_str("#id") == .Some("id") }
+test "svgtypes funciri::tests::parse_iri_2" { assert ct_iri_from_str("   #id   ") == .Some("id") }
+test "svgtypes funciri::tests::parse_iri_3" {
+    assert ct_iri_stream("   #id   text") == .Some("id")
+    assert ct_iri_from_str("   #id   text").is_none()
+}
+test "svgtypes funciri::tests::parse_iri_4" { assert ct_iri_from_str("#1") == .Some("1") }
+test "svgtypes funciri::tests::parse_err_iri_1" { assert ct_iri_from_str("# id").is_none() }
+test "svgtypes funciri::tests::parse_func_iri_1" { assert ct_funciri_from_str("url(#id)") == .Some("id") }
+test "svgtypes funciri::tests::parse_func_iri_2" { assert ct_funciri_from_str("url(#1)") == .Some("1") }
+test "svgtypes funciri::tests::parse_func_iri_3" { assert ct_funciri_from_str("    url(    #id    )   ") == .Some("id") }
+test "svgtypes funciri::tests::parse_func_iri_4" {
+    assert ct_funciri_stream("url(#id) qwe") == .Some("id")
+    assert ct_funciri_from_str("url(#id) qwe").is_none()
+}
+test "svgtypes funciri::tests::parse_func_iri_5" {
+    assert ct_funciri_from_str("url('#id')") == .Some("id")
+    assert ct_funciri_from_str("url(' #id ')") == .Some("id")
+}
+test "svgtypes funciri::tests::parse_func_iri_6" {
+    assert ct_funciri_from_str("url(\"#id\")") == .Some("id")
+    assert ct_funciri_from_str("url(\" #id \")") == .Some("id")
+}
+test "svgtypes funciri::tests::parse_err_func_iri_1" { assert ct_funciri_from_str("url ( #1 )").is_none() }
+test "svgtypes funciri::tests::parse_err_func_iri_2" { assert ct_funciri_from_str("url(#)").is_none() }
+test "svgtypes funciri::tests::parse_err_func_iri_3" { assert ct_funciri_from_str("url(# id)").is_none() }
+test "svgtypes funciri::tests::parse_err_func_iri_4" {
+    assert ct_funciri_from_str("url('#id)").is_none()
+    assert ct_funciri_from_str("url(#id')").is_none()
+}
+
+
+// Cases that differed from svgtypes 0.15.3/usvg are fixed below.
+test "colour grammar: whitespace trimming is Unicode for paint, ASCII for Color" {
+    assert parse_fill("\u{b}none").is_none()
+    assert parse_stroke("\u{b}none").is_none()
+    assert parse_fill("none\u{a0}").is_none()
+    assert parse_color_text("\u{3000}red\u{3000}").is_none()
+    assert parse_color_text("\u{a0}red").is_none()
+    ct_expect(parse_fill("\u{a0}red"), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke("\u{3000}red\u{3000}"), 255u8, 0u8, 0u8, 255u8)
+    ct_color("\tred\r\n", 255u8, 0u8, 0u8, 255u8)
+    ct_color(" rgb( 77 , 77 , 77 ) ", 77u8, 77u8, 77u8, 255u8)
+    ct_color("rgb(1\n2\n3)", 1u8, 2u8, 3u8, 255u8)
+    ct_color("rgb(10,20,30)\n", 10u8, 20u8, 30u8, 255u8)
+    assert parse_color_text("rgb(10,,20,,30)").is_none()
+    ct_expect(parse_fill("rgb(10,,20,,30)"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_color_text("rgb(,10,20,30)").is_none()
+}
+
+test "colour grammar: juxtaposed numbers and optional separators" {
+    ct_color("rgb(1.5.5,2,3)", 2u8, 1u8, 2u8, 255u8)
+    ct_color("rgb(1-2-3)", 1u8, 0u8, 0u8, 255u8)
+    ct_color("rgb(+10,+20,+30)", 10u8, 20u8, 30u8, 255u8)
+    ct_color("rgb(1e2,2e2,3e2)", 100u8, 200u8, 255u8, 255u8)
+    ct_color("rgb(1.,2.,3.)", 1u8, 2u8, 3u8, 255u8)
+    ct_color("rgb(10\t20\t30)", 10u8, 20u8, 30u8, 255u8)
+    ct_color("rgb(10,20,30,)", 10u8, 20u8, 30u8, 255u8)
+    ct_color("hsl(120 50% 50%)", 64u8, 191u8, 64u8, 255u8)
+}
+
+test "colour grammar: paint keywords are case-sensitive and url fallback is honored" {
+    ct_expect(parse_fill("NONE"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("NONE").is_none()
+    ct_expect(parse_fill("CURRENTCOLOR"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("CURRENTCOLOR").is_none()
+    assert parse_fill(" inherit ").is_none()
+    assert parse_fill("context-fill").is_none()
+    assert parse_stroke("context-stroke").is_none()
+    ct_expect(parse_fill("URL(#x)"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("URL(#x)").is_none()
+    ct_expect(parse_fill("url(#x) red"), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_stroke("url(#x) red"), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_fill("url(#x)  RED"), 255u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_fill("url(#x) transparent"), 0u8, 0u8, 0u8, 0u8)
+    ct_expect(parse_fill("url(#x) currentColor"), 0u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_fill("url(#x) currentcolor"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("url(#x) currentcolor").is_none()
+    assert parse_fill("url(#x) none").is_none()
+    ct_expect(parse_fill("url("), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("url(").is_none()
+    ct_expect(parse_fill("url(#)"), 0u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_fill("url(#id')"), 0u8, 0u8, 0u8, 255u8)
+    ct_expect(parse_fill("url('#id)"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_fill("url('#id')").is_none()
+    assert parse_fill("url(\"#id\")").is_none()
+    assert parse_fill("url(#x)").is_none()
+    ct_expect(parse_fill("url ( #1 )"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("url ( #1 )").is_none()
+}
+
+test "colour grammar: first component decides percent mode" {
+    assert parse_color_text("rgb(0,0%,255)").is_none()
+    ct_expect(parse_fill("rgb(0,0%,255)"), 0u8, 0u8, 0u8, 255u8)
+    ct_color("rgb(50%,20,30)", 128u8, 255u8, 255u8, 255u8)
+    assert parse_color_text("rgb(1,50%,50%)").is_none()
+    assert parse_color_text("rgba(10, 20, 30, 5%)").is_none()
+}
+
+test "colour grammar: non-finite and malformed numbers are rejected" {
+    assert parse_color_text("rgb(nan,0,0)").is_none()
+    assert parse_color_text("rgb(inf,0,0)").is_none()
+    assert parse_color_text("rgb(-inf,0,0)").is_none()
+    assert parse_color_text("rgb(1e999,0,0)").is_none()
+    ct_expect(parse_fill("rgb(1e999,0,0)"), 0u8, 0u8, 0u8, 255u8)
+    assert parse_stroke("rgb(nan,0,0)").is_none()
+    assert parse_color_text("rgb(1e,0,0)").is_none()
+    assert parse_color_text("rgb(99999999e99999999,0,0)").is_none()
+}
+
+test "colour grammar: HSL uses f32 math and fmod hue wrap" {
+    ct_color("hsl(-586.0940958331748, 18.131897689407527%, 74.27269499387567%)", 178u8, 201u8, 183u8, 255u8)
+    ct_color("hsl(120, 100%, 75%)", 128u8, 255u8, 128u8, 255u8)
+    ct_color("hsl(230, 57%, 54%)", 71u8, 93u8, 205u8, 255u8)
+    ct_color("hsl(360, 100%, 100%)", 255u8, 255u8, 255u8, 255u8)
+    assert parse_color_text("hsl(120,,50%,50%)").is_none()
+    assert parse_color_text("hsl(1e999,50%,50%)").is_none()
+    assert parse_color_text("hsl(nan,50%,50%)").is_none()
+}
+
+test "colour grammar: identifiers fold ASCII only" {
+    assert parse_color_text("blac\u{212a}").is_none()
+    assert parse_stroke("blac\u{212a}").is_none()
+    ct_color("RED", 255u8, 0u8, 0u8, 255u8)
+    ct_color("RgB(1,2,3)", 1u8, 2u8, 3u8, 255u8)
+    ct_color("HSL(120,100%,75%)", 128u8, 255u8, 128u8, 255u8)
+    assert parse_color_text("rebeccapurple").is_none()
+    ct_color("transparent", 0u8, 0u8, 0u8, 0u8)
+    assert parse_color_text("#12345").is_none()
+    assert parse_color_text("rgb(140%, -10mm, 130pt)").is_none()
+}
+
+
+// Independent expected table derived from svgtypes 0.15.3 colors.rs (all 148 entries).
+priv const NAMED_TEST_NAMES: [str; 148] = [
+    "aliceblue",
+    "antiquewhite",
+    "aqua",
+    "aquamarine",
+    "azure",
+    "beige",
+    "bisque",
+    "black",
+    "blanchedalmond",
+    "blue",
+    "blueviolet",
+    "brown",
+    "burlywood",
+    "cadetblue",
+    "chartreuse",
+    "chocolate",
+    "coral",
+    "cornflowerblue",
+    "cornsilk",
+    "crimson",
+    "cyan",
+    "darkblue",
+    "darkcyan",
+    "darkgoldenrod",
+    "darkgray",
+    "darkgreen",
+    "darkgrey",
+    "darkkhaki",
+    "darkmagenta",
+    "darkolivegreen",
+    "darkorange",
+    "darkorchid",
+    "darkred",
+    "darksalmon",
+    "darkseagreen",
+    "darkslateblue",
+    "darkslategray",
+    "darkslategrey",
+    "darkturquoise",
+    "darkviolet",
+    "deeppink",
+    "deepskyblue",
+    "dimgray",
+    "dimgrey",
+    "dodgerblue",
+    "firebrick",
+    "floralwhite",
+    "forestgreen",
+    "fuchsia",
+    "gainsboro",
+    "ghostwhite",
+    "gold",
+    "goldenrod",
+    "gray",
+    "green",
+    "greenyellow",
+    "grey",
+    "honeydew",
+    "hotpink",
+    "indianred",
+    "indigo",
+    "ivory",
+    "khaki",
+    "lavender",
+    "lavenderblush",
+    "lawngreen",
+    "lemonchiffon",
+    "lightblue",
+    "lightcoral",
+    "lightcyan",
+    "lightgoldenrodyellow",
+    "lightgray",
+    "lightgreen",
+    "lightgrey",
+    "lightpink",
+    "lightsalmon",
+    "lightseagreen",
+    "lightskyblue",
+    "lightslategray",
+    "lightslategrey",
+    "lightsteelblue",
+    "lightyellow",
+    "lime",
+    "limegreen",
+    "linen",
+    "magenta",
+    "maroon",
+    "mediumaquamarine",
+    "mediumblue",
+    "mediumorchid",
+    "mediumpurple",
+    "mediumseagreen",
+    "mediumslateblue",
+    "mediumspringgreen",
+    "mediumturquoise",
+    "mediumvioletred",
+    "midnightblue",
+    "mintcream",
+    "mistyrose",
+    "moccasin",
+    "navajowhite",
+    "navy",
+    "oldlace",
+    "olive",
+    "olivedrab",
+    "orange",
+    "orangered",
+    "orchid",
+    "palegoldenrod",
+    "palegreen",
+    "paleturquoise",
+    "palevioletred",
+    "papayawhip",
+    "peachpuff",
+    "peru",
+    "pink",
+    "plum",
+    "powderblue",
+    "purple",
+    "red",
+    "rosybrown",
+    "royalblue",
+    "saddlebrown",
+    "salmon",
+    "sandybrown",
+    "seagreen",
+    "seashell",
+    "sienna",
+    "silver",
+    "skyblue",
+    "slateblue",
+    "slategray",
+    "slategrey",
+    "snow",
+    "springgreen",
+    "steelblue",
+    "tan",
+    "teal",
+    "thistle",
+    "tomato",
+    "transparent",
+    "turquoise",
+    "violet",
+    "wheat",
+    "white",
+    "whitesmoke",
+    "yellow",
+    "yellowgreen",
+]
+
+priv const NAMED_TEST_RGBA: [[u8; 4]; 148] = [
+    [240u8, 248u8, 255u8, 255u8],
+    [250u8, 235u8, 215u8, 255u8],
+    [0u8, 255u8, 255u8, 255u8],
+    [127u8, 255u8, 212u8, 255u8],
+    [240u8, 255u8, 255u8, 255u8],
+    [245u8, 245u8, 220u8, 255u8],
+    [255u8, 228u8, 196u8, 255u8],
+    [0u8, 0u8, 0u8, 255u8],
+    [255u8, 235u8, 205u8, 255u8],
+    [0u8, 0u8, 255u8, 255u8],
+    [138u8, 43u8, 226u8, 255u8],
+    [165u8, 42u8, 42u8, 255u8],
+    [222u8, 184u8, 135u8, 255u8],
+    [95u8, 158u8, 160u8, 255u8],
+    [127u8, 255u8, 0u8, 255u8],
+    [210u8, 105u8, 30u8, 255u8],
+    [255u8, 127u8, 80u8, 255u8],
+    [100u8, 149u8, 237u8, 255u8],
+    [255u8, 248u8, 220u8, 255u8],
+    [220u8, 20u8, 60u8, 255u8],
+    [0u8, 255u8, 255u8, 255u8],
+    [0u8, 0u8, 139u8, 255u8],
+    [0u8, 139u8, 139u8, 255u8],
+    [184u8, 134u8, 11u8, 255u8],
+    [169u8, 169u8, 169u8, 255u8],
+    [0u8, 100u8, 0u8, 255u8],
+    [169u8, 169u8, 169u8, 255u8],
+    [189u8, 183u8, 107u8, 255u8],
+    [139u8, 0u8, 139u8, 255u8],
+    [85u8, 107u8, 47u8, 255u8],
+    [255u8, 140u8, 0u8, 255u8],
+    [153u8, 50u8, 204u8, 255u8],
+    [139u8, 0u8, 0u8, 255u8],
+    [233u8, 150u8, 122u8, 255u8],
+    [143u8, 188u8, 143u8, 255u8],
+    [72u8, 61u8, 139u8, 255u8],
+    [47u8, 79u8, 79u8, 255u8],
+    [47u8, 79u8, 79u8, 255u8],
+    [0u8, 206u8, 209u8, 255u8],
+    [148u8, 0u8, 211u8, 255u8],
+    [255u8, 20u8, 147u8, 255u8],
+    [0u8, 191u8, 255u8, 255u8],
+    [105u8, 105u8, 105u8, 255u8],
+    [105u8, 105u8, 105u8, 255u8],
+    [30u8, 144u8, 255u8, 255u8],
+    [178u8, 34u8, 34u8, 255u8],
+    [255u8, 250u8, 240u8, 255u8],
+    [34u8, 139u8, 34u8, 255u8],
+    [255u8, 0u8, 255u8, 255u8],
+    [220u8, 220u8, 220u8, 255u8],
+    [248u8, 248u8, 255u8, 255u8],
+    [255u8, 215u8, 0u8, 255u8],
+    [218u8, 165u8, 32u8, 255u8],
+    [128u8, 128u8, 128u8, 255u8],
+    [0u8, 128u8, 0u8, 255u8],
+    [173u8, 255u8, 47u8, 255u8],
+    [128u8, 128u8, 128u8, 255u8],
+    [240u8, 255u8, 240u8, 255u8],
+    [255u8, 105u8, 180u8, 255u8],
+    [205u8, 92u8, 92u8, 255u8],
+    [75u8, 0u8, 130u8, 255u8],
+    [255u8, 255u8, 240u8, 255u8],
+    [240u8, 230u8, 140u8, 255u8],
+    [230u8, 230u8, 250u8, 255u8],
+    [255u8, 240u8, 245u8, 255u8],
+    [124u8, 252u8, 0u8, 255u8],
+    [255u8, 250u8, 205u8, 255u8],
+    [173u8, 216u8, 230u8, 255u8],
+    [240u8, 128u8, 128u8, 255u8],
+    [224u8, 255u8, 255u8, 255u8],
+    [250u8, 250u8, 210u8, 255u8],
+    [211u8, 211u8, 211u8, 255u8],
+    [144u8, 238u8, 144u8, 255u8],
+    [211u8, 211u8, 211u8, 255u8],
+    [255u8, 182u8, 193u8, 255u8],
+    [255u8, 160u8, 122u8, 255u8],
+    [32u8, 178u8, 170u8, 255u8],
+    [135u8, 206u8, 250u8, 255u8],
+    [119u8, 136u8, 153u8, 255u8],
+    [119u8, 136u8, 153u8, 255u8],
+    [176u8, 196u8, 222u8, 255u8],
+    [255u8, 255u8, 224u8, 255u8],
+    [0u8, 255u8, 0u8, 255u8],
+    [50u8, 205u8, 50u8, 255u8],
+    [250u8, 240u8, 230u8, 255u8],
+    [255u8, 0u8, 255u8, 255u8],
+    [128u8, 0u8, 0u8, 255u8],
+    [102u8, 205u8, 170u8, 255u8],
+    [0u8, 0u8, 205u8, 255u8],
+    [186u8, 85u8, 211u8, 255u8],
+    [147u8, 112u8, 219u8, 255u8],
+    [60u8, 179u8, 113u8, 255u8],
+    [123u8, 104u8, 238u8, 255u8],
+    [0u8, 250u8, 154u8, 255u8],
+    [72u8, 209u8, 204u8, 255u8],
+    [199u8, 21u8, 133u8, 255u8],
+    [25u8, 25u8, 112u8, 255u8],
+    [245u8, 255u8, 250u8, 255u8],
+    [255u8, 228u8, 225u8, 255u8],
+    [255u8, 228u8, 181u8, 255u8],
+    [255u8, 222u8, 173u8, 255u8],
+    [0u8, 0u8, 128u8, 255u8],
+    [253u8, 245u8, 230u8, 255u8],
+    [128u8, 128u8, 0u8, 255u8],
+    [107u8, 142u8, 35u8, 255u8],
+    [255u8, 165u8, 0u8, 255u8],
+    [255u8, 69u8, 0u8, 255u8],
+    [218u8, 112u8, 214u8, 255u8],
+    [238u8, 232u8, 170u8, 255u8],
+    [152u8, 251u8, 152u8, 255u8],
+    [175u8, 238u8, 238u8, 255u8],
+    [219u8, 112u8, 147u8, 255u8],
+    [255u8, 239u8, 213u8, 255u8],
+    [255u8, 218u8, 185u8, 255u8],
+    [205u8, 133u8, 63u8, 255u8],
+    [255u8, 192u8, 203u8, 255u8],
+    [221u8, 160u8, 221u8, 255u8],
+    [176u8, 224u8, 230u8, 255u8],
+    [128u8, 0u8, 128u8, 255u8],
+    [255u8, 0u8, 0u8, 255u8],
+    [188u8, 143u8, 143u8, 255u8],
+    [65u8, 105u8, 225u8, 255u8],
+    [139u8, 69u8, 19u8, 255u8],
+    [250u8, 128u8, 114u8, 255u8],
+    [244u8, 164u8, 96u8, 255u8],
+    [46u8, 139u8, 87u8, 255u8],
+    [255u8, 245u8, 238u8, 255u8],
+    [160u8, 82u8, 45u8, 255u8],
+    [192u8, 192u8, 192u8, 255u8],
+    [135u8, 206u8, 235u8, 255u8],
+    [106u8, 90u8, 205u8, 255u8],
+    [112u8, 128u8, 144u8, 255u8],
+    [112u8, 128u8, 144u8, 255u8],
+    [255u8, 250u8, 250u8, 255u8],
+    [0u8, 255u8, 127u8, 255u8],
+    [70u8, 130u8, 180u8, 255u8],
+    [210u8, 180u8, 140u8, 255u8],
+    [0u8, 128u8, 128u8, 255u8],
+    [216u8, 191u8, 216u8, 255u8],
+    [255u8, 99u8, 71u8, 255u8],
+    [0u8, 0u8, 0u8, 0u8],
+    [64u8, 224u8, 208u8, 255u8],
+    [238u8, 130u8, 238u8, 255u8],
+    [245u8, 222u8, 179u8, 255u8],
+    [255u8, 255u8, 255u8, 255u8],
+    [245u8, 245u8, 245u8, 255u8],
+    [255u8, 255u8, 0u8, 255u8],
+    [154u8, 205u8, 50u8, 255u8],
+]
+
+test "all 148 svgtypes named colors match the source table" {
+    let i: u64 = 0u64
+    while i < 148u64 {
+        let name: str = NAMED_TEST_NAMES[i]
+        let e: [u8; 4] = NAMED_TEST_RGBA[i]
+        ct_color(name, e[0u64], e[1u64], e[2u64], e[3u64])
+        ct_expect(parse_fill(name), e[0u64], e[1u64], e[2u64], e[3u64])
+        ct_expect(parse_stroke(name), e[0u64], e[1u64], e[2u64], e[3u64])
+        if i > 0u64 {
+            assert std.text.cmp(NAMED_TEST_NAMES[i - 1u64], name) == .Less
+        }
+        i += 1u64
+    }
+    assert parse_color_text("notacolor").is_none()
+}

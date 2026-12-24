@@ -1,0 +1,729 @@
+namespace bqr
+
+
+/// One shape layer: the module shape and its optional colour (`.None` uses
+/// `SvgOptions.module_color`).
+pub struct ShapeLayer {
+    pub shape: Shape
+    pub color: Option<Color>
+}
+
+/// Everything fast_qr's `SvgBuilder` can configure. Defaults match `SvgBuilder::default()`:
+/// margin 4, black modules on white, no image, and the default square shape when `shapes` is empty.
+pub struct SvgOptions {
+    pub margin: u64 = 4
+    pub module_color: Color = Color.from_rgb(0, 0, 0)
+    pub background_color: Color = Color.from_rgb(255, 255, 255)
+    /// Ordered shape layers. Empty means one default `Square` layer.
+    pub shapes: Vec<ShapeLayer> = Vec.new()
+    /// Image href. fast_qr's resvg resolves local paths from disk; `bqr.image`
+    /// never touches the filesystem (supply local bytes with `Options.with_image_bytes`
+    /// / `with_image_file`, e.g. through `bqr.io.read_image_file`).
+    pub image: Option<str> = .None
+    pub image_background_color: Color = Color.from_rgb(255, 255, 255)
+    pub image_background_shape: ImageBackgroundShape = .Square
+    /// Logo size in modules; test decoding when choosing a size, especially at
+    /// low error correction levels.
+    pub image_size: Option<f64> = .None
+    pub image_gap: Option<f64> = .None
+    pub image_position: Option<(f64, f64)> = .None
+}
+
+/// The default SVG options.
+pub fn SvgOptions.default() -> SvgOptions {
+    SvgOptions {}
+}
+
+pub fn SvgOptions.with_margin(move o: SvgOptions, margin: u64) -> SvgOptions {
+    let out = move o
+    out.margin = margin
+    out
+}
+
+pub fn SvgOptions.with_module_color(move o: SvgOptions, move color: Color) -> SvgOptions {
+    let out = move o
+    out.module_color = move color
+    out
+}
+
+pub fn SvgOptions.with_background_color(move o: SvgOptions, move color: Color) -> SvgOptions {
+    let out = move o
+    out.background_color = move color
+    out
+}
+
+pub fn SvgOptions.with_shape(move o: SvgOptions, shape: Shape) -> SvgOptions {
+    let out = move o
+    out.shapes.push(ShapeLayer { shape: shape, color: .None })
+    out
+}
+
+pub fn SvgOptions.with_shape_color(move o: SvgOptions, shape: Shape, move color: Color) -> SvgOptions {
+    let out = move o
+    out.shapes.push(ShapeLayer { shape: shape, color: .Some(move color) })
+    out
+}
+
+pub fn SvgOptions.with_image(move o: SvgOptions, move image: str) -> SvgOptions {
+    let out = move o
+    out.image = .Some(move image)
+    out
+}
+
+pub fn SvgOptions.with_image_background_color(move o: SvgOptions, move color: Color) -> SvgOptions {
+    let out = move o
+    out.image_background_color = move color
+    out
+}
+
+pub fn SvgOptions.with_image_background_shape(move o: SvgOptions, shape: ImageBackgroundShape) -> SvgOptions {
+    let out = move o
+    out.image_background_shape = shape
+    out
+}
+
+pub fn SvgOptions.with_image_size(move o: SvgOptions, image_size: f64) -> SvgOptions {
+    let out = move o
+    out.image_size = .Some(image_size)
+    out
+}
+
+pub fn SvgOptions.with_image_gap(move o: SvgOptions, gap: f64) -> SvgOptions {
+    let out = move o
+    out.image_gap = .Some(gap)
+    out
+}
+
+pub fn SvgOptions.with_image_position(move o: SvgOptions, x: f64, y: f64) -> SvgOptions {
+    let out = move o
+    out.image_position = .Some((x, y))
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Layer access
+
+priv fn layer_count(options: SvgOptions) -> u64 {
+    let n = options.shapes.len()
+    if n == 0 { 1 } else { n }
+}
+
+priv fn layer_shape(options: SvgOptions, i: u64) -> Shape {
+    if options.shapes.len() == 0 {
+        return .Square
+    }
+    if options.shapes.get_view(i) is .Some(layer) {
+        layer.shape
+    } else {
+        .Square
+    }
+}
+
+priv fn layer_color_len(options: SvgOptions, i: u64) -> u64 {
+    if options.shapes.get_view(i) is .Some(layer) {
+        if layer.color is .Some(c) {
+            return xml_escape_len(c.body)
+        }
+    }
+    xml_escape_len(options.module_color.body)
+}
+
+priv fn write_layer_color(mut out: std.bytes.Bytes, options: SvgOptions, i: u64) {
+    if options.shapes.get_view(i) is .Some(layer) {
+        if layer.color is .Some(c) {
+            push_xml_escaped(mut out, c.body)
+            return
+        }
+    }
+    push_xml_escaped(mut out, options.module_color.body)
+}
+
+priv fn has_custom(options: SvgOptions) -> bool {
+    let count = layer_count(options)
+    let i = 0
+    while i < count {
+        if layer_shape(options, i) is .Command(_) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Coordinates and image placement
+
+// fast_qr multiplies and adds usize coordinates unchecked; in its release build
+// those operations wrap modulo 2^64. Wrapping here matches that text without a
+// trap in any build, including for caller-chosen margins up to u64::MAX.
+priv fn place(coord: u64, margin: u64) -> u64 {
+    coord.wrapping_add(margin)
+}
+
+priv fn margin_width(margin: u64, n: u64) -> u64 {
+    margin.wrapping_mul(2).wrapping_add(n)
+}
+
+priv const IMAGE_BORDER: [f64; 40] = [
+    5.0, 9.0, 9.0, 11.0, 13.0,
+    13.0, 15.0, 17.0, 17.0, 19.0,
+    21.0, 21.0, 23.0, 25.0, 25.0,
+    27.0, 29.0, 29.0, 31.0, 33.0,
+    33.0, 35.0, 37.0, 37.0, 39.0,
+    41.0, 41.0, 43.0, 45.0, 45.0,
+    47.0, 49.0, 49.0, 51.0, 53.0,
+    53.0, 55.0, 57.0, 57.0, 59.0,
+]
+
+priv fn image_placement(shape: ImageBackgroundShape, n: u64) -> (f64, f64) {
+    // QrCode.size is always a valid symbol width 21, 25, ..., 177, so the
+    // fast_qr Version::from_n lookup is (n - 21) / 4 and needs no fallback.
+    let version = (n - 21) / 4
+    let border_size = IMAGE_BORDER[version]
+    let base = match shape {
+        .Square | .RoundedSquare => 2.0,
+        .Circle => 3.0,
+    }
+    let gap = base * (version + 10).to_f64() / 10.0
+    (border_size, std.f64.round(border_size - gap))
+}
+
+/// Shared image background geometry: (x, y, border_size, image_size) in module
+/// coordinates, matching fast_qr 0.15.0 SvgBuilder::image. `image_size` is the
+/// inner `<image>` size and is also returned for bqr.image's background layout.
+/// Returns None unless `n` is a valid QR width 21..177 in steps of 4.
+pub fn image_geometry(options: SvgOptions, n: u64) -> Option<(f64, f64, f64, f64)> {
+    if n < 21u64 || n > MAX_WIDTH || (n - 21u64) % 4u64 != 0u64 {
+        return .None
+    }
+    .Some(image_geometry_valid(options, n))
+}
+
+priv fn image_geometry_valid(options: SvgOptions, n: u64) -> (f64, f64, f64, f64) {
+    let (border_size, image_size) = image_placement(options.image_background_shape, n)
+    if options.image_size is .Some(override_size) {
+        let gap = -(image_size - border_size)
+        border_size = override_size + gap
+        image_size = override_size
+    }
+    if options.image_gap is .Some(override_gap) {
+        border_size = image_size + override_gap * 2.0
+    }
+    let width = margin_width(options.margin, n)
+    let placed_coord_x = width.to_f64() - border_size
+    if placed_coord_x % 2.0 != 0.0 {
+        placed_coord_x += 1.0
+        border_size -= 1.0
+    }
+    placed_coord_x /= 2.0
+    let placed_x = placed_coord_x
+    let placed_y = placed_coord_x
+    if options.image_position is .Some(pos) {
+        placed_x = pos.0 - border_size / 2.0
+        placed_y = pos.1 - border_size / 2.0
+    }
+    (placed_x, placed_y, border_size, image_size)
+}
+
+priv fn image_href(options: SvgOptions) -> view str from { options } {
+    if options.image is .Some(s) {
+        s
+    } else {
+        ""
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shape templates: literal pieces alternating around one x and y slot each.
+// A pattern of L literals has L-1 slots: x at odd indices, y at even indices.
+
+// Order matches shape_index(): Square, Circle, RoundedSquare, Vertical,
+// Horizontal, Diamond. One place per shape.
+priv const PATTERNS: [[str; 9]; 6] = [
+    ["M", ",", "h1v1h-1", "", "", "", "", "", ""],
+    ["M", ",", ".5a.5,.5 0 1,1 0,-.1", "", "", "", "", "", ""],
+    ["M", ".2,", ".2 ", ".8,", ".2 ", ".8,", ".8 ", ".2,", ".8z"],
+    ["M", ".1,", "h.8v1h-.8", "", "", "", "", "", ""],
+    ["M", ",", ".1h1v.8h-1", "", "", "", "", "", ""],
+    ["M", ".5,", "l.5,.5l-.5,.5l-.5,-.5z", "", "", "", "", "", ""],
+]
+priv const PATTERN_LITS: [u64; 6] = [3, 3, 9, 3, 3, 3]
+
+priv fn shape_index(shape: Shape) -> u64 {
+    match shape {
+        .Square => 0,
+        .Circle => 1,
+        .RoundedSquare => 2,
+        .Vertical => 3,
+        .Horizontal => 4,
+        .Diamond => 5,
+        .Command(_) => 6,
+    }
+}
+
+priv fn word_mask(n: u64, i: u64) -> u64 {
+    let base = i * 64
+    if base >= n {
+        0
+    } else {
+        let rem = n - base
+        if rem >= 64 { std.u64.MAX } else { (1 << rem) - 1 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Column tables: x text and length depend only on the column, so each symbol
+// fills them once and every layer/module reuses them.
+
+priv fn fill_column_lens(mut lens: [u8], n: u64, margin: u64, plus_one: bool) {
+    let x = 0
+    while x < n {
+        let value = place(x, margin)
+        lens[x] = decimal_len_u64(if plus_one { value.wrapping_add(1) } else { value }).to_u8()
+        x += 1
+    }
+}
+
+// Writes x (< 1000) in decimal using DEC3's fixed-width table; returns end offset.
+priv fn write_decimal_small(mut buf: [u8], at: u64, x: u64) -> u64 {
+    let len = decimal_len_u64(x)
+    let end = x * 3 + 3
+    let start = end - len
+    let src: view str = DEC3[start..end]
+    let i = 0
+    while i < len {
+        buf[at + i] = src.byte(i)
+        i += 1
+    }
+    at + len
+}
+
+priv fn fill_columns_small(mut buf: [u8], mut lens: [u8], n: u64, margin: u64) {
+    let x = 0
+    while x < n {
+        let at = x * 3
+        let end = write_decimal_small(mut buf, at, place(x, margin))
+        lens[x] = (end - at).to_u8()
+        x += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sizes
+
+priv fn layer_suffix_len(shape: Shape, color_len: u64) -> u64 {
+    if shape is .RoundedSquare {
+        63 + 2 * color_len
+    } else if shape is .Square {
+        40 + color_len
+    } else {
+        11 + color_len
+    }
+}
+
+priv fn layer_len(
+    q: QrCode,
+    shape: Shape,
+    margin: u64,
+    color_len: u64,
+    xlens: [u8],
+    x1lens: [u8],
+) -> u64 {
+    let idx = shape_index(shape)
+    let lits = PATTERNS[idx]
+    let lit_count = PATTERN_LITS[idx]
+    let x_slots = lit_count / 2
+    let y_slots = (lit_count - 1) / 2
+    let fixed = 0
+    let j = 0
+    while j < lit_count {
+        fixed += lits[j].len()
+        j += 1
+    }
+    let n = q.size
+    let m0 = word_mask(n, 0)
+    let m1 = word_mask(n, 1)
+    let m2 = word_mask(n, 2)
+    let circle = shape is .Circle
+    let body = 0
+    let y = 0
+    while y < n {
+        let cy = place(y, margin)
+        let dy = decimal_len_u64(cy)
+        let count: u64 = 0
+        let sx: u64 = 0
+        let w0 = q.row_word(y, 0) & m0
+        let w1 = q.row_word(y, 1) & m1
+        let w2 = q.row_word(y, 2) & m2
+        let wi: u64 = 0
+        while wi < 3 {
+            let bits = if wi == 0 { w0 } else if wi == 1 { w1 } else { w2 }
+            while bits != 0 {
+                let x = wi * 64 + std.u64.trailing_zeros(bits)
+                sx += if circle { x1lens[x].to_u64() } else { xlens[x].to_u64() }
+                count += 1
+                bits &= bits - 1
+            }
+            wi += 1
+        }
+        body += x_slots * sx + (y_slots * dy + fixed) * count
+        y += 1
+    }
+    9 + body + layer_suffix_len(shape, color_len)
+}
+
+priv fn image_len(options: SvgOptions, n: u64) -> u64 {
+    if options.image is .None {
+        return 0
+    }
+    let href = image_href(options)
+    let bg = options.image_background_color.body
+    let (px, py, border_size, image_size) = image_geometry_valid(options, n)
+    let rect_consts = match options.image_background_shape {
+        .Square => 44,
+        .Circle => 56,
+        .RoundedSquare => 53,
+    }
+    let rect_len = rect_consts
+        + f64_display_len(px) + f64_display_len(py)
+        + 2 * f64_display_len(border_size)
+        + xml_escape_len(bg)
+    let ix = px + (border_size - image_size) / 2.0
+    let iy = py + (border_size - image_size) / 2.0
+    let tag_len = 46
+        + f64_2_len(ix) + f64_2_len(iy)
+        + 2 * f64_2_len(image_size)
+        + xml_escape_len(href)
+    rect_len + tag_len
+}
+
+priv fn svg_len(options: SvgOptions, q: QrCode) -> u64 {
+    let n = q.size
+    let width = margin_width(options.margin, n)
+    let wl = decimal_len_u64(width)
+    let bg = options.background_color.body
+    let total = 56 + 2 * wl
+    total += 38 + 2 * wl + xml_escape_len(bg)
+    let xlens: [u8; 177] = [0; 177]
+    let x1lens: [u8; 177] = [0; 177]
+    fill_column_lens(mut xlens, n, options.margin, false)
+    fill_column_lens(mut x1lens, n, options.margin, true)
+    let count = layer_count(options)
+    let i = 0
+    while i < count {
+        let shape = layer_shape(options, i)
+        total += layer_len(q, shape, options.margin, layer_color_len(options, i), xlens, x1lens)
+        i += 1
+    }
+    if options.image is .Some(_) {
+        total += image_len(options, n)
+    }
+    total + 6
+}
+
+// ---------------------------------------------------------------------------
+// One document writer for built-in and custom layers.
+
+priv fn copy_str_into(mut dst: [u8], at: u64, src: view str) -> u64 {
+    let out_at = at
+    let i = 0
+    while i < src.len() {
+        dst[out_at] = src.byte(i)
+        out_at += 1
+        i += 1
+    }
+    out_at
+}
+
+priv fn write_builtin_path_data(
+    mut out: std.bytes.Bytes,
+    q: QrCode,
+    shape: Shape,
+    margin: u64,
+    small: bool,
+    xbuf: [u8],
+    xlens: [u8],
+    mut extras: [u8],
+) {
+    let n = q.size
+    let idx = shape_index(shape)
+    let lits = PATTERNS[idx]
+    let lit_count = PATTERN_LITS[idx]
+    let x_slots = lit_count / 2
+    let y_slots = (lit_count - 1) / 2
+    let circle = shape is .Circle
+
+    let headbuf: [u8; 1416] = [0; 1416]
+    let headlen: [u8; 177] = [0; 177]
+    let rowbuf: [u8; 112] = [0; 112]
+    let rowlens: [u8; 4] = [0; 4]
+    let ybuf: [u8; 20] = [0; 20]
+
+    if small {
+        let x = 0
+        while x < n {
+            let at = x * 8
+            let mut_pos = copy_str_into(mut headbuf, at, lits[0])
+            if circle {
+                mut_pos = std.text.write_decimal(mut headbuf, mut_pos, place(x, margin).wrapping_add(1))
+            } else {
+                let xlen = xlens[x].to_u64()
+                let j = 0
+                while j < xlen {
+                    headbuf[mut_pos] = xbuf[x * 3 + j]
+                    mut_pos += 1
+                    j += 1
+                }
+            }
+            let end = copy_str_into(mut headbuf, mut_pos, lits[1])
+            headlen[x] = (end - at).to_u8()
+
+            let k = 1
+            while k < x_slots {
+                let base = (k - 1) * 1062 + x * 6
+                let xlen = xlens[x].to_u64()
+                let j = 0
+                while j < xlen {
+                    extras[base + j] = xbuf[x * 3 + j]
+                    j += 1
+                }
+                copy_str_into(mut extras, base + xlen, lits[1 + 2 * k])
+                k += 1
+            }
+            x += 1
+        }
+    }
+
+    let m0 = word_mask(n, 0)
+    let m1 = word_mask(n, 1)
+    let m2 = word_mask(n, 2)
+    let y = 0
+    while y < n {
+        let cy = place(y, margin)
+        let ylen = if small {
+            write_decimal_small(mut ybuf, 0, cy)
+        } else {
+            std.text.write_decimal(mut ybuf, 0, cy)
+        }
+
+        if small {
+            let k = 0
+            while k < y_slots {
+                let at = k * 28
+                let mut_pos = at
+                let j = 0
+                while j < ylen {
+                    rowbuf[mut_pos] = ybuf[j]
+                    mut_pos += 1
+                    j += 1
+                }
+                let end = copy_str_into(mut rowbuf, mut_pos, lits[2 + 2 * k])
+                rowlens[k] = (end - at).to_u8()
+                k += 1
+            }
+        }
+
+        let w0 = q.row_word(y, 0) & m0
+        let w1 = q.row_word(y, 1) & m1
+        let w2 = q.row_word(y, 2) & m2
+        let wi: u64 = 0
+        while wi < 3 {
+            let bits = if wi == 0 { w0 } else if wi == 1 { w1 } else { w2 }
+            while bits != 0 {
+                let x = wi * 64 + std.u64.trailing_zeros(bits)
+                if small {
+                    let hstart = x * 8
+                    out.push_bytes(headbuf[hstart..hstart + headlen[x].to_u64()])
+                    if lit_count == 3 {
+                        out.push_bytes(rowbuf[0..rowlens[0].to_u64()])
+                    } else {
+                        let xlen = xlens[x].to_u64()
+                        let k = 0
+                        while k < y_slots {
+                            let rstart = k * 28
+                            out.push_bytes(rowbuf[rstart..rstart + rowlens[k].to_u64()])
+                            if k + 1 < x_slots {
+                                let elen = xlen + lits[3 + 2 * k].len()
+                                let estart = k * 1062 + x * 6
+                                out.push_bytes(extras[estart..estart + elen])
+                            }
+                            k += 1
+                        }
+                    }
+                } else {
+                    // Large margins fall back to the same template, formatting
+                    // x per occurrence; y is already in ybuf once for this row.
+                    out.push_bytes(lits[0])
+                    let j: u64 = 1
+                    while j < lit_count {
+                        if (j & 1) == 1 {
+                            let coord = place(x, margin)
+                            push_decimal(mut out, if circle { coord.wrapping_add(1) } else { coord })
+                        } else {
+                            out.push_bytes(ybuf[0..ylen])
+                        }
+                        out.push_bytes(lits[j])
+                        j += 1
+                    }
+                }
+                bits &= bits - 1
+            }
+            wi += 1
+        }
+        y += 1
+    }
+}
+
+// Custom shape calls run layer by layer, not fast_qr's module-major order;
+// see Shape.Command. Their output is appended directly to the document.
+priv fn write_custom_path_data(mut out: std.bytes.Bytes, q: QrCode, margin: u64, f: fn(u64, u64, Module) -> str) {
+    let n = q.size
+    let m0 = word_mask(n, 0)
+    let m1 = word_mask(n, 1)
+    let m2 = word_mask(n, 2)
+    let y = 0
+    while y < n {
+        let cy = place(y, margin)
+        let w0 = q.row_word(y, 0) & m0
+        let w1 = q.row_word(y, 1) & m1
+        let w2 = q.row_word(y, 2) & m2
+        let wi: u64 = 0
+        while wi < 3 {
+            let bits = if wi == 0 { w0 } else if wi == 1 { w1 } else { w2 }
+            while bits != 0 {
+                let x = wi * 64 + std.u64.trailing_zeros(bits)
+                let cx = place(x, margin)
+                out.push_str(f(cy, cx, q.module(y, x)))
+                bits &= bits - 1
+            }
+            wi += 1
+        }
+        y += 1
+    }
+}
+
+priv fn write_layer_suffix(mut out: std.bytes.Bytes, shape: Shape, options: SvgOptions, li: u64) {
+    if shape is .RoundedSquare {
+        out.push_bytes("\" stroke-width=\".3\" stroke-linejoin=\"round\" stroke=\"")
+        write_layer_color(mut out, options, li)
+        out.push_bytes("\" fill=\"")
+        write_layer_color(mut out, options, li)
+        out.push_bytes("\"/>")
+    } else if shape is .Square {
+        out.push_bytes("\" shape-rendering=\"crispEdges\" fill=\"")
+        write_layer_color(mut out, options, li)
+        out.push_bytes("\"/>")
+    } else {
+        out.push_bytes("\" fill=\"")
+        write_layer_color(mut out, options, li)
+        out.push_bytes("\"/>")
+    }
+}
+
+priv fn write_image(mut out: std.bytes.Bytes, options: SvgOptions, n: u64) {
+    if options.image is .None {
+        return
+    }
+    let href = image_href(options)
+    let bg = options.image_background_color.body
+    let (px, py, border_size, image_size) = image_geometry_valid(options, n)
+    out.push_bytes("<rect x=\"")
+    push_f64_display_into(mut out, px)
+    out.push_bytes("\" y=\"")
+    push_f64_display_into(mut out, py)
+    out.push_bytes("\" width=\"")
+    push_f64_display_into(mut out, border_size)
+    out.push_bytes("\" height=\"")
+    push_f64_display_into(mut out, border_size)
+    out.push_bytes("\" fill=\"")
+    push_xml_escaped(mut out, bg)
+    match options.image_background_shape {
+        .Square => out.push_bytes("\"/>"),
+        .Circle => out.push_bytes("\" rx=\"1000px\"/>"),
+        .RoundedSquare => out.push_bytes("\" rx=\"1px\"/>"),
+    }
+    let ix = px + (border_size - image_size) / 2.0
+    let iy = py + (border_size - image_size) / 2.0
+    out.push_bytes("<image x=\"")
+    push_f64_2_into(mut out, ix)
+    out.push_bytes("\" y=\"")
+    push_f64_2_into(mut out, iy)
+    out.push_bytes("\" width=\"")
+    push_f64_2_into(mut out, image_size)
+    out.push_bytes("\" height=\"")
+    push_f64_2_into(mut out, image_size)
+    out.push_bytes("\" href=\"")
+    push_xml_escaped(mut out, href)
+    out.push_bytes("\" />")
+}
+
+priv fn write_svg(mut out: std.bytes.Bytes, q: QrCode, options: SvgOptions) {
+    let n = q.size
+    let width = margin_width(options.margin, n)
+    out.push_bytes("<svg viewBox=\"0 0 ")
+    push_decimal(mut out, width)
+    out.push_byte(' ')
+    push_decimal(mut out, width)
+    out.push_bytes("\" xmlns=\"http://www.w3.org/2000/svg\">")
+    out.push_bytes("<rect width=\"")
+    push_decimal(mut out, width)
+    out.push_bytes("px\" height=\"")
+    push_decimal(mut out, width)
+    out.push_bytes("px\" fill=\"")
+    push_xml_escaped(mut out, options.background_color.body)
+    out.push_bytes("\"/>")
+
+    let small = options.margin < 1000 && n <= 1000 - options.margin
+    let xbuf: [u8; 531] = [0; 531]
+    let xlens: [u8; 177] = [0; 177]
+    if small {
+        fill_columns_small(mut xbuf, mut xlens, n, options.margin)
+    }
+    let count = layer_count(options)
+    let i = 0
+    while i < count {
+        let shape = layer_shape(options, i)
+        out.push_bytes("<path d=\"")
+        if shape is .RoundedSquare && small {
+            let extras: [u8; 3186] = [0; 3186]
+            write_builtin_path_data(mut out, q, shape, options.margin, small, xbuf, xlens, mut extras)
+        } else if shape is .Command(f) {
+            write_custom_path_data(mut out, q, options.margin, f)
+        } else {
+            let none: [u8; 0] = []
+            write_builtin_path_data(mut out, q, shape, options.margin, small, xbuf, xlens, mut none)
+        }
+        write_layer_suffix(mut out, shape, options, i)
+        i += 1
+    }
+    if options.image is .Some(_) {
+        write_image(mut out, options, n)
+    }
+    out.push_bytes("</svg>")
+}
+
+// ---------------------------------------------------------------------------
+// Public conversion
+
+/// Renders `q` as the SVG document fast_qr's `SvgBuilder::to_str` produces.
+pub fn to_svg(q: QrCode, options: SvgOptions) -> str {
+    if has_custom(options) {
+        let out = std.bytes.Bytes.new()
+        write_svg(mut out, q, options)
+        return std.bytes.Bytes.into_str(move out) ?? ""
+    }
+    let total = svg_len(options, q)
+    let out = std.bytes.Bytes.with_capacity(total)
+    write_svg(mut out, q, options)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Appends the same SVG bytes to `out`, returning how many bytes were appended.
+pub fn to_svg_into(q: QrCode, options: SvgOptions, mut out: std.bytes.Bytes) -> u64 {
+    let before = out.len()
+    if !has_custom(options) {
+        out.reserve(svg_len(options, q))
+    }
+    write_svg(mut out, q, options)
+    out.len() - before
+}

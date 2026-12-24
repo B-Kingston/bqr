@@ -1,0 +1,143 @@
+namespace bqr
+
+// Tests for encode_options.blood.
+
+priv fn q4b_big(n: u64, byte: u8) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for _ in 0..n {
+        v.push(byte)
+    }
+    v
+}
+
+priv fn q4b_error(input: [u8], options: Options) -> Option<Error> {
+    match (try { encode(input, options)? }) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn q4b_budget_error(input: [u8], options: Options) -> bool {
+    match (try { encode(input, options)? }) {
+        .Ok(_) => false
+        .Err(_) => true,
+    }
+}
+
+test "options default to all none and copy when configured" {
+    let base = Options.default()
+    assert base.ecl is .None
+    assert base.mode is .None
+    assert base.version is .None
+    assert base.mask is .None
+    let configured = base.with_ecl(.H).with_mode(.Byte).with_version(.V05).with_mask(.Checkerboard)
+    assert configured.ecl == .Some(.H)
+    assert configured.mode == .Some(.Byte)
+    assert configured.version == .Some(.V05)
+    assert configured.mask == .Some(.Checkerboard)
+    assert base.ecl is .None && base.mode is .None && base.version is .None && base.mask is .None
+    let each_ecl = base.with_ecl(.M)
+    assert each_ecl.ecl == .Some(.M) && each_ecl.mode is .None
+    let each_mode = base.with_mode(.Alphanumeric)
+    assert each_mode.mode == .Some(.Alphanumeric) && each_mode.ecl is .None
+    let each_version = base.with_version(.V07)
+    assert each_version.version == .Some(.V07) && each_version.ecl is .None
+    let each_mask = base.with_mask(.Diamonds)
+    assert each_mask.mask == .Some(.Diamonds) && each_mask.ecl is .None
+}
+
+test "errors win in fast_qr order" {
+    let big = q4b_big(4000, 'a')
+    let numeric = Options { mode: .Some(.Numeric) }
+    assert q4b_error(big, numeric) == .Some(Error.SpecifiedMode)
+    let forced = Options { mode: .Some(.Byte), version: .Some(.V01) }
+    assert q4b_error(big, forced) == .Some(Error.EncodedData)
+    let auto = Options { mode: .Some(.Byte) }
+    assert q4b_error(big, auto) == .Some(Error.EncodedData)
+    assert q4b_error(b"HELLO WORLD", Options { ecl: .Some(.H), version: .Some(.V01) }) == .Some(Error.SpecifiedVersion)
+}
+
+test "error paths allocate nothing" {
+    let big = q4b_big(4000, 'z')
+    assert q4b_budget_error(big, Options { mode: .Some(.Numeric) })
+    assert q4b_budget_error(big, Options { mode: .Some(.Byte) })
+    assert q4b_budget_error(big, Options { mode: .Some(.Byte), version: .Some(.V01) })
+}
+
+test "error messages match fast_qr plus InvalidSize" {
+    assert Error.EncodedData.message() == "Data too big to be encoded"
+    assert Error.SpecifiedVersion.message() == "Specified version too low to contain data"
+    assert Error.SpecifiedMode.message() == "Data cannot be encoded in the specified mode"
+    assert Error.InvalidSize.message() == "Invalid QR code size"
+    assert Error.SpecifiedMode == Error.SpecifiedMode
+    assert Error.EncodedData != Error.SpecifiedVersion
+}
+
+test "default options use ecl Q and fast_qr's result for x" {
+    let q = encode(b"x", Options.default())?
+    assert q.ecl == Ecl.Q
+    assert q.size() == 21
+    assert q.version == .V01
+    assert q.mode == .Byte
+    assert q.mask == .Checkerboard
+    assert q.to_modules().len() == 441
+}
+
+test "forced version equal to needed and above needed are accepted" {
+    let auto = encode(b"HELLO", Options.default())?
+    assert auto.version == .V01 && auto.size() == 21
+    let exact = encode(b"HELLO", Options.default().with_version(.V01))?
+    assert exact.version == .V01 && exact.size() == 21
+    assert std.bytes.eq(exact.to_modules(), auto.to_modules())
+    let below = q4b_error(b"HELLO", Options.default().with_version(.V01))
+    assert below is .None
+    let bigger = encode(b"HELLO", Options.default().with_version(.V05))?
+    assert bigger.version == .V05 && bigger.size() == 37
+    let too_small = q4b_error(b"https://example.com/", Options { ecl: .Some(.H), version: .Some(.V01) })
+    assert too_small == .Some(Error.SpecifiedVersion)
+}
+
+test "options with_ecl and with_mask affect encode" {
+    let h = encode(b"HELLO", Options.default().with_ecl(.H))?
+    assert h.ecl == .H
+    let m = encode(b"HELLO", Options.default().with_ecl(.M))?
+    assert m.ecl == .M
+    let forced = encode(b"HELLO", Options.default().with_mask(.Diamonds))?
+    assert forced.mask == .Diamonds
+    let other = encode(b"HELLO", Options.default().with_mask(.Meadow))?
+    assert other.mask == .Meadow
+}
+
+test "QrCode.default builds an all-light code for valid sizes" {
+    let q = QrCode.default(21)?
+    assert q.size() == 21 && q.version == .V01
+    let z = q.to_text()
+    assert z.len() == 839 // all light: top 70 + 10 pairs of 70 + last 69
+    assert !q.is_dark(0, 0) && !q.is_dark(20, 20)
+    let mods = q.to_modules()
+    assert mods.len() == 441
+    for b in mods {
+        assert (b & 1) == 0
+    }
+    let size: u64 = 21
+    while size <= 177 {
+        let d = QrCode.default(size)?
+        assert d.size() == size
+        assert d.version.number() == (size - 17) / 4
+        assert d.ecl == .Q && d.mask == .Checkerboard && d.mode == .Byte
+        assert !d.is_dark(0, 0) && !d.is_dark(size - 1, size - 1)
+        size += 4
+    }
+    let big = QrCode.default(177)?
+    assert big.size() == 177 && big.version == .V40
+    assert big.to_ascii().len() == 2 * 179 * 179 + 178
+    let bad: [u64; 10] = [0, 1, 17, 20, 22, 23, 24, 176, 178, std.u64.MAX]
+    for n in bad {
+        let r: Option<Error> = match (try { QrCode.default(n)? }) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e),
+        }
+        assert r == .Some(Error.InvalidSize)
+    }
+}

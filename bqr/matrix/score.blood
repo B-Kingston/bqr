@@ -1,0 +1,290 @@
+namespace bqr
+
+// Scores all eight masks at once: one u32 lane per mask. The symbol is cut into
+// chunks of 31 columns, and a vector holds the same 32 columns of one line for
+// every mask. Bit 31 repeats the next chunk's first column, for the 2x2 rule.
+//
+// The run and finder rules only combine neighbouring lines, so one kernel does
+// columns on the plain symbol and rows on the transposed one.
+
+/// Light lines kept in front of the symbol, the quiet zone of the finder rule.
+priv const PAD_LINES: u64 = 4
+/// Lines the finder rule can read beyond the symbol, `PAD_LINES` before and 10 after.
+priv const LINES_EXTRA: u64 = 14
+/// Columns a chunk counts.
+priv const STEP_WIDTH: u64 = 31
+
+/// Whether mask `mi` flips the data module at row `y`, column `x`.
+priv fn mask_flips(mi: u64, x: u64, y: u64) -> bool {
+    match mi {
+        0 => (x + y) % 2 == 0,
+        1 => y % 2 == 0,
+        2 => x % 3 == 0,
+        3 => (x + y) % 3 == 0,
+        4 => (y / 2 + x / 3) % 2 == 0,
+        5 => (x * y) % 2 + (x * y) % 3 == 0,
+        6 => ((x * y) % 2 + (x * y) % 3) % 2 == 0,
+        _ => ((x + y) % 2 + (x * y) % 3) % 2 == 0,
+    }
+}
+
+/// Mask patterns by `[(first bit) % 12][line % 12][mask]`, 32 modules each. Every
+/// pattern repeats after 12 modules both ways. `flip` swaps rows and columns.
+priv fn build_mask_lanes(flip: bool) -> [[[u32; 8]; 12]; 12] {
+    let t: [[[u32; 8]; 12]; 12] = [[[0; 8]; 12]; 12]
+    for phase in 0..12 {
+        for line in 0..12 {
+            for mi in 0..8 {
+                let v: u32 = 0
+                for i in 0..32 {
+                    let on: bool = if flip { mask_flips(mi, line, phase + i) } else { mask_flips(mi, phase + i, line) }
+                    if on { v |= 1u32 << i.to_u32() }
+                }
+                t[phase][line][mi] = v
+            }
+        }
+    }
+    t
+}
+
+priv const ROW_LANES: [[[u32; 8]; 12]; 12] = build_mask_lanes(false)
+priv const COL_LANES: [[[u32; 8]; 12]; 12] = build_mask_lanes(true)
+
+/// Format information of the eight masks at one level, as it lies along column 8
+/// (`down`) and row 8 (`across`): the nine modules from the start, and the ones
+/// at the end from `n - 7` (`down`) or `n - 8` (`across`).
+priv struct FormatLanes {
+    down_lo: [u32; 8]
+    down_hi: [u32; 8]
+    across_lo: [u32; 8]
+    across_hi: [u32; 8]
+}
+
+priv fn build_format_lanes(ei: u64) -> FormatLanes {
+    let f = FormatLanes { down_lo: [0; 8], down_hi: [0; 8], across_lo: [0; 8], across_hi: [0; 8] }
+    for mi in 0..8 {
+        let v: u32 = FORMAT_WORDS[ei][mi].to_u32()
+        f.down_lo[mi] = (v & 0x3f) | ((v & 0xc0) << 1)
+        f.down_hi[mi] = v >> 8
+        for i in 0u32..6 { f.across_lo[mi] |= ((v >> (14 - i)) & 1) << i }
+        f.across_lo[mi] |= ((v >> 8) & 1) << 7 | ((v >> 7) & 1) << 8
+        for i in 0u32..8 { f.across_hi[mi] |= ((v >> (7 - i)) & 1) << i }
+    }
+    f
+}
+
+priv const FORMAT_LANES: [FormatLanes; 4] = [
+    build_format_lanes(0), build_format_lanes(1), build_format_lanes(2), build_format_lanes(3),
+]
+
+/// Score parts per mask: run penalty, finder lookalikes (before the 40), 2x2
+/// squares (before the 3) and dark modules.
+priv struct ScoreParts {
+    runs: simd<u32, 8>
+    finders: simd<u32, 8>
+    squares: simd<u32, 8>
+    dark: simd<u32, 8>
+}
+
+@inline(always)
+priv fn splat(x: u32) -> simd<u32, 8> { std.simd.u32x8.splat(x) }
+
+/// The same 32 bytes as another type. This compiles to nothing.
+@inline(always)
+priv fn to_byte_lanes(v: simd<u32, 8>) -> simd<u8, 32> {
+    let b: [u8; 32] = [0; 32]
+    std.simd.u32x8.store(v, mut b, 0)
+    std.simd.u8x32.load(b, 0)
+}
+
+@inline(always)
+priv fn from_byte_lanes(v: simd<u8, 32>) -> simd<u32, 8> {
+    let b: [u8; 32] = [0; 32]
+    std.simd.u8x32.store(v, mut b, 0)
+    std.simd.u32x8.load(b, 0)
+}
+
+/// Dark modules in each byte.
+@inline(always)
+priv fn byte_counts(v: simd<u32, 8>) -> simd<u8, 32> { std.simd.u8x32.popcount(to_byte_lanes(v)) }
+
+/// Adds the four byte counts of each lane.
+@inline(always)
+priv fn sum_byte_counts(v: simd<u8, 32>) -> simd<u32, 8> {
+    let w = from_byte_lanes(v)
+    let low = splat(0x00ff_00ff)
+    let pairs = (w & low) + ((w >> splat(8)) & low)
+    (pairs + (pairs >> splat(16))) & splat(0xffff)
+}
+
+/// 32 modules of a line from column `at`, light past the end.
+@inline(always)
+priv fn window_bits(bits: [u64], line: u64, at: u64) -> u32 {
+    let i: u64 = line * 3 + (at >> 6)
+    let s: u64 = at & 63
+    let lo: u64 = bits[i] >> s
+    let hi: u64 = if s > 32 && (at >> 6) < 2 { bits[i + 1] << (64 - s) } else { 0 }
+    (lo | hi).to_u32()
+}
+
+/// Lays out one chunk of the masked symbol with format information in `lines`.
+@inline(always)
+priv fn fill_lines(mut lines: [simd<u32, 8>], src: [u64], area: [u64], n: u64, at: u64,
+    masks: [[u32; 8]; 12], side_lo: [u32; 8], side_hi: [u32; 8], side_from: u64,
+    line_lo: [u32; 8], line_hi: [u32; 8], line_from: u64) {
+    let y: u64 = 0
+    let m: u64 = 0
+    while y < n {
+        let data: u32 = window_bits(area, y, at)
+        lines[PAD_LINES + y] = splat(window_bits(src, y, at)) ^ (std.simd.u32x8.from_array(masks[m]) & splat(data))
+        m = if m == 11 { 0 } else { m + 1 }
+        y += 1
+    }
+    if at == 0 {
+        // Bit 8 of the lines around line 8, which has its own bits below.
+        let one = splat(1)
+        let up = splat(8)
+        let lo = std.simd.u32x8.from_array(side_lo)
+        for i in 0..8 {
+            lines[PAD_LINES + i] = lines[PAD_LINES + i] ^ (((lo >> splat(i.to_u32())) & one) << up)
+        }
+        let hi = std.simd.u32x8.from_array(side_hi)
+        for i in side_from..n {
+            lines[PAD_LINES + i] = lines[PAD_LINES + i] ^ (((hi >> splat((i - side_from).to_u32())) & one) << up)
+        }
+        lines[PAD_LINES + 8] = lines[PAD_LINES + 8] ^ std.simd.u32x8.from_array(line_lo)
+    }
+    // The last chunk starts at n - 1 at most, so `hi` never lies wholly before it.
+    if line_from < at + 32 {
+        let hi = std.simd.u32x8.from_array(line_hi)
+        let placed = if line_from >= at { hi << splat((line_from - at).to_u32()) } else { hi >> splat((at - line_from).to_u32()) }
+        lines[PAD_LINES + 8] = lines[PAD_LINES + 8] ^ placed
+    }
+}
+
+/// Adds one chunk's score to `sum`. Runs and finders are counted down the
+/// chunk's columns; squares and dark modules only when `whole` is set.
+@inline(always)
+priv fn score_lines(lines: [simd<u32, 8>], n: u64, at: u64, whole: bool, mut sum: ScoreParts) {
+    assert n >= 21 && n <= 177 && lines.len() >= n + LINES_EXTRA
+    let zero = splat(0)
+    let left: u64 = n - at
+    let count = splat(low_mask(if left < STEP_WIDTH { left } else { STEP_WIDTH }).to_u32())
+    let count_pairs = splat(low_mask(if left - 1 < STEP_WIDTH { left - 1 } else { STEP_WIDTH }).to_u32())
+    let one = splat(1)
+
+    // A run of L >= 5 equal modules has L - 1 equal pairs, so L - 4 windows of
+    // four pairs. Its score is L - 2: the windows spread over two more lines.
+    // The next run's first window is five lines or more below, clear of them.
+    let pairs1 = zero
+    let both1 = zero
+    let both2 = zero
+    let win1 = zero
+    let win2 = zero
+    // A lookalike scores once per light side. Lines y and y + 1 cannot both
+    // start one, so "light after" of line y shares a word with line y + 1.
+    let after1 = zero
+
+    let y: u64 = 0
+    while y + 1 < n {
+        // Byte counters take at most 8 a line, so 31 lines fit.
+        let stop: u64 = if y + 31 < n - 1 { y + 31 } else { n - 1 }
+        let runs = std.simd.u8x32.splat(0)
+        let finders = std.simd.u8x32.splat(0)
+        let squares = std.simd.u8x32.splat(0)
+        let dark = std.simd.u8x32.splat(0)
+        while y < stop {
+            // One bounds check for all: line y is at PAD_LINES here.
+            let near: [simd<u32, 8>] = lines[y..y + 15]
+            let r0 = near[4]
+            let r1 = near[5]
+            let diff = r0 ^ r1
+
+            let pairs = count & ~diff
+            let both = pairs & pairs1
+            let win = both & both2
+            runs = std.simd.u8x32.wrapping_add(runs, byte_counts(win | win1 | win2))
+            pairs1 = pairs
+            both2 = both1
+            both1 = both
+            win2 = win1
+            win1 = win
+
+            let look = count & r0 & ~r1 & near[6] & near[7] & near[8] & ~near[9] & near[10]
+            let before = look & ~(near[0] | near[1] | near[2] | near[3])
+            let after = look & ~(near[11] | near[12] | near[13] | near[14])
+            finders = std.simd.u8x32.wrapping_add(finders, byte_counts(before | after1))
+            after1 = after
+
+            if whole {
+                let mixed = diff | (diff >> one) | (r0 ^ (r0 >> one))
+                squares = std.simd.u8x32.wrapping_add(squares, byte_counts(count_pairs & ~mixed))
+                dark = std.simd.u8x32.wrapping_add(dark, byte_counts(count & r0))
+            }
+            y += 1
+        }
+        sum.runs = std.simd.u32x8.wrapping_add(sum.runs, sum_byte_counts(runs))
+        sum.finders = std.simd.u32x8.wrapping_add(sum.finders, sum_byte_counts(finders))
+        if whole {
+            sum.squares = std.simd.u32x8.wrapping_add(sum.squares, sum_byte_counts(squares))
+            sum.dark = std.simd.u32x8.wrapping_add(sum.dark, sum_byte_counts(dark))
+        }
+    }
+    let tail = std.simd.u8x32.wrapping_add(byte_counts(win1 | win2), byte_counts(win1))
+    sum.runs = std.simd.u32x8.wrapping_add(sum.runs, sum_byte_counts(tail))
+    if whole {
+        sum.dark = std.simd.u32x8.wrapping_add(sum.dark, sum_byte_counts(byte_counts(count & lines[PAD_LINES + n - 1])))
+    }
+}
+
+/// Score parts of the symbol under each mask. `src` holds the unmasked rows and
+/// `trans` the unmasked columns, both without format information; `area`
+/// has the data modules. `lines` is all-light scratch space for `n + LINES_EXTRA` lines.
+priv fn score_parts(src: [u64], trans: [u64], area: [u64], mut lines: [simd<u32, 8>], ei: u64, n: u64) -> ScoreParts {
+    let zero = splat(0)
+    let sum = ScoreParts { runs: zero, finders: zero, squares: zero, dark: zero }
+    let at: u64 = 0
+    while at < n {
+        let phase: u64 = at % 12
+        fill_lines(mut lines, src, area, n, at, ROW_LANES[phase],
+            FORMAT_LANES[ei].down_lo, FORMAT_LANES[ei].down_hi, n - 7,
+            FORMAT_LANES[ei].across_lo, FORMAT_LANES[ei].across_hi, n - 8)
+        score_lines(lines, n, at, true, mut sum)
+        fill_lines(mut lines, trans, area, n, at, COL_LANES[phase],
+            FORMAT_LANES[ei].across_lo, FORMAT_LANES[ei].across_hi, n - 8,
+            FORMAT_LANES[ei].down_lo, FORMAT_LANES[ei].down_hi, n - 7)
+        score_lines(lines, n, at, false, mut sum)
+        at += STEP_WIDTH
+    }
+    sum
+}
+
+/// Penalty score of the symbol under each mask.
+priv fn mask_scores(src: [u64], trans: [u64], area: [u64], mut lines: [simd<u32, 8>], ei: u64, n: u64) -> [u64; 8] {
+    let parts = score_parts(src, trans, area, mut lines, ei, n)
+    let runs = std.simd.u32x8.to_array(parts.runs)
+    let finders = std.simd.u32x8.to_array(parts.finders)
+    let squares = std.simd.u32x8.to_array(parts.squares)
+    let dark = std.simd.u32x8.to_array(parts.dark)
+    let scores: [u64; 8] = [0; 8]
+    for mi in 0..8 {
+        scores[mi] = runs[mi].to_u64() + finders[mi].to_u64() * 40 + squares[mi].to_u64() * 3
+            + PERCENT_PENALTY[dark[mi].to_u64() * 100 / (n * n)]
+    }
+    scores
+}
+
+/// The lowest-scoring mask, the lowest number on a tie.
+priv fn best_mask(src: [u64], trans: [u64], area: [u64], mut lines: [simd<u32, 8>], ei: u64, n: u64) -> u64 {
+    let scores = mask_scores(src, trans, area, mut lines, ei, n)
+    let best: u64 = 0
+    for mi in 1..8 {
+        if scores[mi] < scores[best] { best = mi }
+    }
+    best
+}
+
+@inline(always)
+priv fn low_mask(bits: u64) -> u64 {
+    if bits >= 64 { ~0u64 } else { (1u64 << bits) - 1 }
+}
