@@ -6,7 +6,7 @@ namespace bqr
 // Tests compare our derived coefficients with fast_qr's tables for all 13 degrees.
 
 /// GF(256) product by shift-and-add on the field polynomial 0x11D.
-/// Used at compile time and by the test oracle.
+/// Used at compile time and by the tests.
 priv fn gf_mul(a: u8, b: u8) -> u8 {
     let x: u32 = a.to_u32()
     let y: u32 = b.to_u32()
@@ -49,7 +49,7 @@ priv fn generator_poly(deg: u64) -> [u8; 32] {
 
 // The rows hold products by nibble: 16.6 KB for all degrees, 1.3 KB for one. Rows
 // for all 256 bytes took 104 KB, 8 KB a degree. Replacing them, whole codes went
-// from 7.6k to 7.0k cycles for the `payload` case of conform.bin, stayed at 63k for
+// from 7.6k to 7.0k cycles for a short URL, stayed at 63k for
 // `v25` and went from 137k to 134k for `v40`. Without anything in the caches
 // (`payload-cold`), where every data byte could miss, from 15.0 to 11.5 us.
 

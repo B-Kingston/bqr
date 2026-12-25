@@ -12,7 +12,7 @@
 Package {
     name: "bqr.image"
     src: "."
-    version: "0.1.0"
+    version: "0.1.1"
     caps: []
     deps: [Dep { name: "bqr", caps: [] }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
 }

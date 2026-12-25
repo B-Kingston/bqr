@@ -217,7 +217,7 @@ priv fn t_golden_png(
     assert std.hash.fnv1a(d.pixels.view_of()) == pix_fnv
 }
 
-test "golden pixels: oracle-verified exact outputs for every shape, scale, margin, color and layer" {
+test "golden pixels: exact fast_qr outputs for every shape, scale, margin, color and layer" {
     let v3: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V03) { .Some(v) => v, .None => { assert false; return } }
     let v10: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V10) { .Some(v) => v, .None => { assert false; return } }
     let v40: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V40) { .Some(v) => v, .None => { assert false; return } }

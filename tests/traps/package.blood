@@ -2,7 +2,7 @@
 /// foreign-function layer that `std.test.TrapChild` needs to fork a child.
 Package {
     name: "bqr.traps"
-    version: "0.1.0"
+    version: "0.1.1"
     src: "."
     caps: []
     ffi: Ffi {}

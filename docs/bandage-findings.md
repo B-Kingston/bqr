@@ -48,6 +48,4 @@ All dead code, duplicate blocks and test-only definitions found by bandage were 
 | `high-complexity:image/shapes.blood:bqr.image.round_hairline_stroke` | tiny-skia hairline stroke; flat fixed-point branches. |
 | `high-complexity:image/shapes.blood:bqr.image.round_stroke_edges_append` | rounded-square stroke edges; bbox and edge loops mirror tiny-skia. |
 | `high-complexity:bqr/matrix.blood:bqr.types_span` | module type span; flat per-column switch matches ModuleType order. |
-| `high-complexity:oracle/main.blood:conform.bench` | split would obscure a fidelity-critical pass; see the function comments. |
-| `high-complexity:oracle/main.blood:conform.render_options` | split would obscure a fidelity-critical pass; see the function comments. |
 | `high-complexity:bqr/svg.blood:bqr.write_builtin_path_data` | SVG shape path writer; one switch over built-in shape templates. |

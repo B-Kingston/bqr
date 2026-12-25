@@ -38,8 +38,6 @@
     "high-complexity:image/shapes.blood:bqr.image.poly_edges_append": 26,
     "high-complexity:image/shapes.blood:bqr.image.round_fill_edges_append": 26,
     "high-complexity:image/shapes.blood:bqr.image.round_hairline_stroke": 56,
-    "high-complexity:image/shapes.blood:bqr.image.round_stroke_edges_append": 60,
-    "high-complexity:oracle/main.blood:conform.bench": 46,
-    "high-complexity:oracle/main.blood:conform.render_options": 27
+    "high-complexity:image/shapes.blood:bqr.image.round_stroke_edges_append": 60
   }
 }

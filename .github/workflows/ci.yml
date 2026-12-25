@@ -40,12 +40,6 @@ jobs:
           blood check
           blood lint
           blood test
-      - name: Compare with fast_qr 0.15.0 golden files
-        run: |
-          set -euo pipefail
-          blood build --release conform.main -o "$RUNNER_TEMP/conform.bin"
-          python3 tools/golden-check "$RUNNER_TEMP/conform.bin" \
-            oracle/golden/matrix.txt oracle/golden/payloads.txt oracle/golden/text.txt
       - name: Cache bandage
         id: bandage-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -95,9 +89,3 @@ jobs:
           blood check
           blood lint
           blood test
-      - name: Compare with fast_qr 0.15.0 golden files
-        run: |
-          set -euo pipefail
-          blood build --release conform.main -o "$RUNNER_TEMP/conform.bin"
-          python3 tools/golden-check "$RUNNER_TEMP/conform.bin" \
-            oracle/golden/matrix.txt oracle/golden/payloads.txt oracle/golden/text.txt

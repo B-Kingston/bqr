@@ -10,9 +10,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added
@@ -72,32 +72,23 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 - `io/`: package `bqr.io`, depending on `bqr`; terminal printing and file helpers.
 - `examples/`: the README and AGENTS examples plus `minimal.blood` for size
   checks; `example_tests.blood` runs them and compares the text in both docs.
-- `oracle/`: Rust reference oracle, golden files and the Blood `conform` protocol
-  server in one folder (tool only; never a library dependency).
 - `tests/traps/`: test-only `bqr.traps` package for trap checks.
-- `tools/`: `gate`, `golden-check`, and `benchmark` (writes `docs/benchmarks.md`);
-  `docs/`: logo, social image, benchmarks, ported test notes and bandage notes.
+- `docs/`: logo, social image, ported test notes and bandage notes.
 
 ## Checks
 
-With Blood, Clang/lld, Python 3 and bandage available:
+With Blood, Clang/lld and bandage available:
 
 ```sh
 blood pkg fetch
 blood check
 blood lint
 blood test
-blood build --release conform.main -o ./conform.bin
-python3 tools/golden-check ./conform.bin
 bandage --baseline bandage-baseline.json --fail-on error
-tools/gate
 ```
 
-`tools/golden-check` compares `conform` against the fast_qr golden files.
-Regenerate golden files only with `oracle`'s `corpus` binary; never hand-edit
-them. `tools/benchmark` writes the benchmark tables to `docs/benchmarks.md` on a
-quiet machine. `tools/gate` runs fetch, check, lint, test, golden-check and
-bandage.
+Expected values from fast_qr 0.15.0 are constants in the tests; never change one
+to get a pass.
 
 ## Core API (`bqr`)
 
@@ -373,12 +364,12 @@ before allocating.
   differs from fast_qr, follow fast_qr and say so in a comment. Record intentional
   differences in this file.
 - Do not add dependencies to `bqr`; keep `bqr.image` and `bqr.io` separate.
-  Never reference test tools, oracles or tooling from library packages.
+  Everything in this repository is Blood; no other language is needed to build or
+  test it.
 - No duplicated helpers inside a package; shared helpers are private and named
   once. Keep `bandage --baseline bandage-baseline.json --fail-on error` clean.
 - Never weaken, skip or delete a test to get a pass. Update ported test notes when
   adding or moving tests; every runnable example in README.md and AGENTS.md must be
   the matching file under `examples/`, compared textually and run by
-  `examples/example_tests.blood`. Add golden cases through `oracle`'s `corpus`
-  binary and refresh checksums.
+  `examples/example_tests.blood`.
 - Keep license notices current when porting or adapting code; see `THIRD_PARTY_NOTICES`.

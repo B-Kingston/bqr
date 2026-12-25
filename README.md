@@ -14,9 +14,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.0 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.1.1 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added alone. Save an example below as `main.blood` and run its command.
@@ -76,7 +76,7 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 | PNG files | 2.8 to 36 times smaller, same pixels |
 | SVG files | identical |
 
-Measured on an Intel i5-10500T; all numbers are in [docs/benchmarks.md](docs/benchmarks.md).
+Measured with 0.1.0 on an Intel i5-10500T.
 
 ## Options
 | Where | Option | Default | Meaning |

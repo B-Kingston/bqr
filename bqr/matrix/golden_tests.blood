@@ -1,6 +1,6 @@
 namespace bqr
 
-// Golden cases from the throwaway Rust oracle built on fast_qr 0.15.0.
+// Expected results of fast_qr 0.15.0.
 
 priv const GOLD_N: u64 = 240;
 priv const GOLD_VER: [u64; 240] = [
