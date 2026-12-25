@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.3] - 2026-12-25
 
 - An embedded SVG length that ends in a bare `e`, such as `2e`, is refused as in fast_qr; it was read as `2`.
 - Colours and links written with numeric character references in an embedded SVG, such as `&#35;00ff00`, are read; the shape was drawn black.
+- Drawing uses less memory: a large PNG or pixmap takes 0.1 to 0.3 MiB less.
+- A program that only writes plain PNGs is about 0.2 MB, down from 0.4 MB.
+- Most two-colour PNGs are written faster; the smallest take about 7% longer. No file is larger, and pixels are the same.
+- More tests, against fast_qr, tiny-skia, random input and a real QR code scanner.
 
 ## [0.1.2] - 2026-12-25
 

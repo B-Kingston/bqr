@@ -10,9 +10,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.2 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.2 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.2 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.1.3 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.1.3 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.1.3 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added
