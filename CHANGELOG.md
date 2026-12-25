@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- An embedded SVG length that ends in a bare `e`, such as `2e`, is refused as in fast_qr; it was read as `2`.
+
 ## [0.1.2] - 2026-12-25
 
 - `bqr.image.plain_png` and `plain_pixmap` draw square modules in two colours without bringing the picture decoders into the program.

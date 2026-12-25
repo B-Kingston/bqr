@@ -1,0 +1,80 @@
+namespace bqr
+
+// Random tests. A plain `blood test` runs seeds 0 to 7; CI also runs a fresh range each time.
+// `blood test -k "random:" --seed N` repeats one.
+
+priv struct TestRng { state: u64 }
+
+priv fn TestRng.new(seed: u64) -> TestRng {
+    TestRng { state: std.u64.wrapping_mul(seed + 1, 0x9E37_79B9_7F4A_7C15) | 1 }
+}
+
+/// A number from 0 up to, not including, `n`.
+priv fn TestRng.below(mut r: TestRng, n: u64) -> u64 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 7
+    r.state ^= r.state << 17
+    (r.state >> 11) % n
+}
+
+test "random: any input and options give a code that reads back, or an error that is due" (seed: u64) {
+    let rng = TestRng.new(seed)
+    for _ in 0..25 {
+        let mode = PQ_MODES[rng.below(3)]
+        let longest: u64 = if rng.below(4) == 0 { 3200 } else { 120 }
+        let input = pq_sample(mode, rng.below(longest), rng.below(1_000_000))
+        let ecl = PQ_ECLS[rng.below(4)]
+        let version = pq_rt_version(1 + rng.below(40))
+        let options = Options {
+            ecl: .Some(ecl),
+            mode: if rng.below(2) == 0 { .Some(mode) } else { .None },
+            version: if rng.below(2) == 0 { .Some(version) } else { .None },
+            mask: if rng.below(2) == 0 { .Some(PQ_MASKS[rng.below(8)]) } else { .None },
+        }
+        match (try { encode(input, options)? }) {
+            .Ok(qr) => {
+                let read = match pq_decode(qr) {
+                    .Ok(d) => d,
+                    .Err(why) => { std.test.fail_msg(why); return }
+                }
+                assert pq_rt_data_eq(read.data, input)
+                assert PQ_ECLS[read.ecl] == ecl && qr.ecl == ecl
+                assert read.mode == qr.mode
+                assert read.mask == qr.mask.number()
+                if options.mask is .Some(mask) { assert qr.mask == mask }
+                match options.version {
+                    .Some(v) => assert qr.version == v,
+                    .None => assert smallest_version(qr.mode, ecl, input.len()) == .Some(qr.version),
+                }
+            },
+            .Err(e) => {
+                let least = smallest_version(mode, ecl, input.len())
+                match e {
+                    .EncodedData => assert least is .None,
+                    .SpecifiedVersion => assert options.version is .Some(v) && least is .Some(m) && m.number() > v.number(),
+                    _ => std.test.fail_msg(e.message()),
+                }
+            },
+        }
+    }
+}
+
+test "random: SVG is exactly as long as its size was counted, wherever the picture goes" (seed: u64) {
+    let rng = TestRng.new(seed)
+    let q = encode(b"fast_qr bench", Options.default())?
+    let shapes: [Shape; 6] = [.Square, .Circle, .RoundedSquare, .Vertical, .Horizontal, .Diamond]
+    let borders: [ImageBackgroundShape; 3] = [.Square, .Circle, .RoundedSquare]
+    for _ in 0..50 {
+        let x = (rng.below(40_000).to_f64() - 20_000.0) / 256.0
+        let y = (rng.below(40_000).to_f64() - 20_000.0) / 256.0
+        let options = SvgOptions.default()
+            .with_margin(rng.below(12))
+            .with_shape(shapes[rng.below(6)])
+            .with_image("a&b.png")
+            .with_image_background_shape(borders[rng.below(3)])
+            .with_image_size(rng.below(8_000).to_f64() / 256.0)
+            .with_image_gap(rng.below(1_000).to_f64() / 256.0)
+            .with_image_position(x, y)
+        assert svg_len(options, q) == to_svg(q, options).len()
+    }
+}

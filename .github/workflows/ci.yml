@@ -23,16 +23,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Blood
         uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
-      - name: Install Clang and lld
+      - name: Install Clang, lld and a QR code scanner
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          sudo apt-get install -y -qq clang lld zbar-tools
+          # Without it the scanning tests pass without scanning.
+          command -v zbarimg
       - name: Check, lint and test
         run: |
           set -euo pipefail
@@ -42,7 +44,7 @@ jobs:
           blood test
       - name: Cache bandage
         id: bandage-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bandage-ci/bin/bandage
           key: bandage-${{ runner.os }}-${{ runner.arch }}-${{ env.BANDAGE_COMMIT }}-${{ hashFiles('workspace.blood') }}
@@ -67,17 +69,42 @@ jobs:
           set -euo pipefail
           "$HOME/.bandage-ci/bin/bandage" --baseline bandage-baseline.json --fail-on error
 
+  deep:
+    name: Optimised, sanitizers and random
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+      - name: Install Clang and lld
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          blood pkg fetch
+      - name: Optimised build
+        run: blood test --release
+      - name: AddressSanitizer
+        run: blood test --asan
+      - name: UndefinedBehaviorSanitizer
+        run: blood test --ubsan
+      # New seeds each run. A failure prints its seed; repeat it with --seed.
+      - name: Random tests
+        env:
+          RUN: ${{ github.run_number }}
+        run: blood test --release -k "random:" --seeds "$((RUN * 1000)):400"
+
   # Linux arm64 is omitted: the Blood v0.0.22 release has a linux-arm64 archive, but
   # setup-blood accepts only Linux x86_64 and macOS arm64, so it would need a manual install.
   test-macos:
     name: macOS arm64
-    # Informative only, so a release does not wait for a macOS runner.
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 20
-    continue-on-error: true
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Blood

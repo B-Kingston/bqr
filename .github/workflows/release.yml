@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Tag equals version in every package.blood
@@ -51,15 +51,48 @@ jobs:
     permissions:
       contents: read
 
+  install:
+    name: Install the tag in a new app
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+      - name: Install Clang, lld and a QR code scanner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld zbar-tools
+      - name: Follow the README
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          blood new app
+          cd app
+          from="github:$GITHUB_REPOSITORY@$GITHUB_REF_NAME"
+          blood pkg add "$from" --path bqr
+          blood pkg add "$from" --path image --name bqr.image
+          blood pkg add "$from" --path io --name bqr.io --caps Env,Fs,Stdio
+          for example in terminal svg png_logo; do
+            cp "$GITHUB_WORKSPACE/examples/$example.blood" main.blood
+            blood run "app.$example"
+          done
+          test "$(zbarimg --quiet --raw qr.png)" = "https://example.com/"
+          grep -q '^<svg' qr.svg
+
   publish:
     name: Publish GitHub release
-    needs: [verify, ci]
+    needs: [verify, ci, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Collect release notes from CHANGELOG.md

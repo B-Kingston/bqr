@@ -1,0 +1,75 @@
+namespace bqr.image
+
+// Damaged pictures. A plain `blood test` runs seeds 0 to 7; CI also runs a fresh range each time.
+// `blood test -k "random:" --seed N` repeats one.
+
+priv fn rt_next(mut state: u64, n: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    (state >> 11) % n
+}
+
+/// Changes, drops or repeats a few bytes; `pool` is where text gets its new bytes from.
+priv fn rt_damage(mut state: u64, bytes: [u8], pool: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = bytes.to_vec()
+    for _ in 0..1 + rt_next(mut state, 4) {
+        if out.len() < 2 { break }
+        let at = rt_next(mut state, out.len())
+        match rt_next(mut state, 6) {
+            0 => out.truncate(at),
+            1 => {
+                let tail: Vec<u8> = out[at..].to_vec()
+                out.push_bytes(tail)
+            },
+            _ => out[at] = if pool.len() == 0 { rt_next(mut state, 256).to_u8() } else { pool[rt_next(mut state, pool.len())] },
+        }
+    }
+    out
+}
+
+/// The picture is drawn, skipped with a notice, or refused as an SVG feature; never a trap.
+priv fn rt_draw(q: bqr.QrCode, move options: Options) needs { std.test.Asserts } {
+    match (try { to_pixmap_report(q, options)? }) {
+        .Ok(report) => {
+            assert report.pixmap.width == 37 && report.pixmap.height == 37
+            assert report.pixmap.pixels.len() == 37 * 37 * 4
+            // The code's own corner is not touched by a picture in the middle.
+            assert report.pixmap.pixels[(4 * 37 + 4) * 4] == 0
+        },
+        .Err(.UnsupportedSvgFeature { .. }) => {},
+        .Err(e) => std.test.fail_msg(e.message()),
+    }
+}
+
+test "random: damaged picture files never trap" (seed: u64) {
+    let state: u64 = std.u64.wrapping_mul(seed + 1, 0x9E37_79B9_7F4A_7C15) | 1
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
+    let files: [str; 7] = [et_test8_png(), et_pal_png(), et_webp(), et_gif(), et_ns_png(), et_jpg1(), et_one_png()]
+    for file in files {
+        let bytes = et_decode_png_b64(file) ?? Vec.new()
+        assert bytes.len() > 0
+        for _ in 0..10 {
+            rt_draw(q, Options.default().with_image_file("logo", rt_damage(mut state, bytes, [])))
+        }
+    }
+}
+
+test "random: damaged SVG pictures and data URIs never trap" (seed: u64) {
+    let state: u64 = std.u64.wrapping_mul(seed + 1, 0xD1B5_4A32_D192_ED03) | 1
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
+    let names: [str; 12] = [
+        "symbol", "use", "no_vb_none", "percent_vb", "negative_vb", "preserve_slice",
+        "units", "shapes", "composite", "doctype", "bad_charref", "filter_none",
+    ]
+    let pool = b"<>/=\"'&;#%,.:()-+ 0129eEmMpxNan\n\t"
+    for name in names {
+        let doc = std.bytes.of_str(et_svg_doc(name))
+        for _ in 0..5 {
+            let text = std.text.from_utf8(rt_damage(mut state, doc, pool)) ?? "<svg"
+            rt_draw(q, Options.default().with_svg(bqr.SvgOptions.default().with_image(et_svg_uri(text))))
+            let uri = std.text.from_utf8(rt_damage(mut state, std.bytes.of_str(et_uri_gif(et_gif())), pool)) ?? "data:,"
+            rt_draw(q, Options.default().with_svg(bqr.SvgOptions.default().with_image(uri)))
+        }
+    }
+}

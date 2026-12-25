@@ -1,5 +1,24 @@
 namespace app.tests
 
+/// Whether zbarimg, which shares no code with bqr, reads the example address from a picture;
+/// None when it is not installed. CI installs it.
+fn scan(png: Vec<u8>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let exe = match std.sys.which("zbarimg", .BinaryOnly) {
+        .Some(found) => found,
+        .None => return .None,
+    }
+    let tmp = std.r#test.TempDir.with_prefix("bqr-scan")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let path = std.r#test.TempDir.join(tmp, "qr.png")?
+    std.sys.Fs.write(path, png)?
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--quiet")
+    std.sys.arg(mut cmd, "--raw")
+    std.sys.arg(mut cmd, path)
+    let out = std.sys.Process.run_status(cmd)?
+    .Some(out.status is std.sys.Exit.Code { code: 0 } && out.stdout.contains("https://example.com/"))
+}
+
 test "terminal example prints a code" {
     let env: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [
         ("FAST_QR_TERMINAL", "unicode"),
@@ -28,23 +47,23 @@ test "png logo example writes qr.png" {
         assert png[16] == 0u8 && png[17] == 0u8 && png[18] == 1u8 && png[19] == 114u8
         assert png[20] == 0u8 && png[21] == 0u8 && png[22] == 1u8 && png[23] == 114u8
     }
-    let ok: bool = provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
-        if std.sys.which("zbarimg", .BinaryOnly) is .Some(exe) {
-            let tmp = std.r#test.TempDir.with_prefix("bqr-png-example")?
-            defer std.r#test.TempDir.close_quiet(move tmp)
-            let path = std.r#test.TempDir.join(tmp, "qr.png")?
-            std.sys.Fs.write(path, png)?
-            let cmd = std.sys.command(exe)
-            std.sys.arg(mut cmd, "--quiet")
-            std.sys.arg(mut cmd, "--raw")
-            std.sys.arg(mut cmd, path)
-            let out = std.sys.Process.run_status(cmd)?
-            out.status is std.sys.Exit.Code { code: 0 } && out.stdout.contains("https://example.com/")
-        } else {
-            png.len() > 1000u64
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        assert scan(png)? != .Some(false)
+    }
+}
+
+test "a scanner reads plain PNG codes of versions 2 to 40" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        for v in 2u64..41u64 {
+            let options = bqr.Options.default().with_ecl(.L).with_version(bqr.Version.from_number(v) ?? .V01)
+            let code = bqr.encode(b"https://example.com/", options)?
+            let png = bqr.image.plain_png(code, bqr.image.PlainOptions.default().with_fit_width((code.size() + 8) * 4))?
+            match scan(png.into_vec())? {
+                .Some(read) => assert read,
+                .None => return,
+            }
         }
     }
-    assert ok
 }
 
 test "minimal example encodes one code" {

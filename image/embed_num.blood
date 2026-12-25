@@ -46,8 +46,9 @@ priv fn emb_parse_number(s: str, from: u64) -> Option<(f64, u64)> {
     if j < s.len() {
         let ec = s.byte(j)
         if ec == 'e' || ec == 'E' {
-            // svgtypes treats "em"/"ex" as a unit, not an exponent.
-            if j + 1 < s.len() && s.byte(j + 1) != 'm' && s.byte(j + 1) != 'x' {
+            // svgtypes treats "em"/"ex" as a unit, not an exponent; a text ending in "e" is neither.
+            if j + 1 >= s.len() { return .None }
+            if s.byte(j + 1) != 'm' && s.byte(j + 1) != 'x' {
                 let k = j + 1
                 if k < s.len() && (s.byte(k) == '+' || s.byte(k) == '-') { k += 1 }
                 if k < s.len() && emb_is_digit(s.byte(k)) {

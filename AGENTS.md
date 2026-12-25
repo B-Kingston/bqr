@@ -90,6 +90,11 @@ bandage --baseline bandage-baseline.json --fail-on error
 Expected values from fast_qr 0.15.0 are constants in the tests; never change one
 to get a pass.
 
+CI also runs `blood test --release`, `--asan` and `--ubsan`, scans codes with
+`zbarimg` (install it to run those tests here; without it they pass unscanned), and
+runs the tests named `random:` on new seeds. Repeat a failing seed with
+`blood test -k "random:" --seed N`.
+
 ## Core API (`bqr`)
 
 Types and constructors:
