@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-25
+
+- **Breaking:** `bqr.image.Options.default()` leaves out the picture decoders. `with_svg`, `with_image_bytes`, `with_image_file` and an `Options { .. }` literal still include them. If you set `o.svg` or `o.svg.image` on `Options.default()` directly, a logo now fails with `Error.NoPainter`: use `with_svg`, or set `o.painter = bqr.image.all_pictures()`.
+- **Breaking:** `bqr.image.Error` has a new case, `NoPainter`. Add it wherever you list them all.
+- A program that calls `to_png` with `Options.default()` is about 0.6 MB, down from 1.8 MB; with `to_pixmap`, 0.3 MB, down from 1.6 MB. Both use less memory.
+- `Options { svg, painter: .None }` draws shapes and colours without the decoders.
+
 ## [0.1.3] - 2026-12-25
 
 - An embedded SVG length that ends in a bare `e`, such as `2e`, is refused as in fast_qr; it was read as `2`.

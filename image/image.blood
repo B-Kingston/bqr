@@ -22,6 +22,8 @@ pub enum Error {
     TooLarge { width: u64, height: u64 }
     UnsupportedShape
     UnsupportedSvgFeature { feature: SvgFeature }
+    /// `svg.image` names a picture but `Options.painter` is None.
+    NoPainter
 }
 
 pub fn Error.message(e: Error) -> str {
@@ -34,6 +36,7 @@ pub fn Error.message(e: Error) -> str {
             out.push(std.text.show(feature))
             out
         },
+        .NoPainter => "The options name a picture but have no painter for it; set the picture through Options.with_svg, or set painter to bqr.image.all_pictures()",
     }
 }
 
@@ -55,13 +58,31 @@ pub struct Options {
     /// fast_qr's usvg opens local href files; bqr.image never does: read with
     /// bqr.io.read_image_file and pass the bytes here.
     pub image_bytes: Option<Vec<u8>> = .None
+    /// Draws the picture named by `svg.image`. `Options.default()` leaves it out, so that a
+    /// program without pictures does not hold the decoders; `with_svg`, `with_image_bytes`
+    /// and `with_image_file` put it in. A picture without a painter fails `Error.NoPainter`.
+    pub painter: Option<Painter> = all_pictures()
 }
 
-pub fn Options.default() -> Options { Options {} }
+/// The code that draws embedded pictures.
+@derive(Copy)
+pub struct Painter {
+    priv run: fn(bqr.SvgOptions, Option<Vec<u8>>, bqr.QrCode, Dims, mut Vec<u8>, mut Vec<u8>, mut EmbedState) -> Option<Error>
+}
+
+/// Draws every kind of picture that `bqr.image` reads.
+pub fn all_pictures() -> Option<Painter> { .Some(Painter { run: run_painter }) }
+
+priv fn run_painter(svg: bqr.SvgOptions, image_bytes: Option<Vec<u8>>, q: bqr.QrCode, d: Dims, mut pixels: Vec<u8>, mut cov: Vec<u8>, mut embed: EmbedState) -> Option<Error> {
+    (try { paint_embedded_image(svg, image_bytes, q, d, mut pixels, mut cov, mut embed)? }).err()
+}
+
+pub fn Options.default() -> Options { Options { painter: .None } }
 
 pub fn Options.with_svg(move o: Options, move svg: bqr.SvgOptions) -> Options {
     let out = move o
     out.svg = svg
+    out.painter = all_pictures()
     out
 }
 
@@ -519,6 +540,7 @@ priv fn render_straight(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer
 }
 
 priv fn render_premult(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer], bg: Premul, mut embed: EmbedState) -> Vec<u8> fails { Error } {
+    if options.svg.image is .Some(_) && options.painter is .None { fail Error.NoPainter }
     let margin: u64 = options.svg.margin
     let factor: f32 = d.factor
     let width: u64 = d.width
@@ -578,7 +600,11 @@ priv fn render_premult(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer]
     if options.svg.image is .Some(_) {
         paint_image_background(options.svg, q, d, mut pixels, mut cov)
         if !(q.size() == 0u64) {
-            paint_embedded_image(options, q, d, mut pixels, mut cov, mut embed)?
+            if options.painter is .Some(painter) {
+                let run = painter.run
+                let failed: Option<Error> = run(options.svg, options.image_bytes, q, d, mut pixels, mut cov, mut embed)
+                if failed is .Some(e) { fail e }
+            }
         }
     }
     pixels

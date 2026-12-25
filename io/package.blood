@@ -2,7 +2,7 @@
 Package {
     name: "bqr.io"
     src: "."
-    version: "0.1.3"
+    version: "0.2.0"
     caps: [.Env, .Fs, .Stdio]
     test_caps: [.Env, .Fs, .Stdio]
     deps: [Dep { name: "bqr", caps: [] }]

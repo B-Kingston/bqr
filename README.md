@@ -16,9 +16,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added alone. Save an example below as `main.blood` and run its command.
@@ -61,7 +61,7 @@ pub fn main() -> u8 needs { std.sys.Fs } {
         .with_image(logo)
         .with_image_background_color(bqr.Color.from_text("#ffffff"))
     let options = bqr.image.Options.default().with_svg(svg).with_fit_width(370u64)
-    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } => return 1u8 }
+    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } | bqr.image.Error.NoPainter => return 1u8 }
     std.sys.Fs.write("qr.png", png.into_vec()) catch { std.sys.IoError { .. } => return 1u8 }
     0u8
 }
@@ -78,7 +78,7 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 | PNG files | 2.8 to 43 times smaller, same pixels |
 | SVG files | identical |
 
-Measured with 0.1.3 on an Intel i5-10500T.
+Measured with 0.2.0 on an Intel i5-10500T.
 
 ## Options
 | Where | Option | Default | Meaning |

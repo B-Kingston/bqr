@@ -10,9 +10,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.3 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.2.0 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added
@@ -55,7 +55,7 @@ pub fn main() -> u8 needs { std.sys.Fs } {
         .with_image(logo)
         .with_image_background_color(bqr.Color.from_text("#ffffff"))
     let options = bqr.image.Options.default().with_svg(svg).with_fit_width(370u64)
-    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } => return 1u8 }
+    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } | bqr.image.Error.NoPainter => return 1u8 }
     std.sys.Fs.write("qr.png", png.into_vec()) catch { std.sys.IoError { .. } => return 1u8 }
     0u8
 }
@@ -247,7 +247,10 @@ pub struct Options {
     pub fit_width: Option<u64> = .None
     pub fit_height: Option<u64> = .None
     pub image_bytes: Option<Vec<u8>> = .None
+    pub painter: Option<Painter> = all_pictures()   // .None from Options.default()
 }
+pub struct Painter { /* private */ }
+pub fn all_pictures() -> Option<Painter>
 pub fn Options.default() -> Options
 pub fn Options.with_svg(move o: Options, move svg: bqr.SvgOptions) -> Options
 pub fn Options.with_fit_width(move o: Options, width: u64) -> Options
@@ -282,7 +285,8 @@ pub fn plain_pixmap(q: bqr.QrCode, options: PlainOptions) -> Pixmap fails { Erro
 pub enum Error { ZeroSize { width: u64, height: u64 },
                  TooLarge { width: u64, height: u64 },
                  UnsupportedShape,
-                 UnsupportedSvgFeature { feature: SvgFeature } }
+                 UnsupportedSvgFeature { feature: SvgFeature },
+                 NoPainter }
 pub fn Error.message(e: Error) -> str
 pub enum SvgFeature { StyleSheet, Text, Mask, Filter, ClipPath, RadialGradient,
     Pattern, Marker, Animation, Script, Switch, StrokeDash, BlendMode,
@@ -303,7 +307,13 @@ other images up to its raster limit (adaptive row filters chosen by sampling),
 and an unfiltered fallback for larger images.
 Without shapes or a logo, `plain_png` and `plain_pixmap` give the same output as
 `to_png` and `to_pixmap` for opaque colours. A program that calls only them is
-about 0.2 MB, not 1.9 MB, and uses less memory.
+about 0.2 MB, against 0.6 MB for `to_png` and 1.8 MB with a logo.
+`Options.default()` has no `painter`, the code that draws a logo, so a program without
+logos does not hold the picture decoders. `with_svg`, `with_image_bytes`,
+`with_image_file` and an `Options { .. }` literal add it. Setting `o.svg.image` or `o.svg`
+on `Options.default()` directly does not: a logo then fails `NoPainter` until
+`o.painter = bqr.image.all_pictures()`. For shapes or colours without the decoders, use
+`Options { svg, painter: .None }`.
 Notices describe broken or skipped embedded pictures; they never cause failure.
 Data URIs and declared SVG decode in-package. Local paths need bytes in
 `Options.image_bytes` (use `bqr.io.read_image_file`); the rasterizer never opens
@@ -340,7 +350,7 @@ non-finite positions, huge sizes and overflowing image transforms.
 - `Color` stores its text privately; use `Color.text` or `Color.to_str`.
 - `bqr.image` returns straight RGBA8 `Pixmap`; fast_qr exposes premultiplied
   pixels. `MAX_PIXELS`, `MAX_MODULE_SIDE`, `MAX_IMAGE_BYTES`, `MAX_IMAGE_PIXELS`,
-  `ImageNotice`, `SvgFeature`, `PlainOptions`, `plain_png`, `plain_pixmap` and the
+  `ImageNotice`, `SvgFeature`, `Painter`, `all_pictures`, `PlainOptions`, `plain_png`, `plain_pixmap` and the
   typed `bqr.image.Error` messages are bqr additions or limits.
 - Local image hrefs are never opened; pass bytes with `Options.image_bytes` or
   `with_image_file`. fast_qr's usvg may read local paths.

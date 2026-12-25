@@ -130,6 +130,7 @@ pub struct PngReport {
 pub fn Options.with_image_bytes(move o: Options, move bytes: Vec<u8>) -> Options {
     let out = move o
     out.image_bytes = .Some(move bytes)
+    out.painter = all_pictures()
     out
 }
 
@@ -139,6 +140,7 @@ pub fn Options.with_image_file(move o: Options, move href: str, move bytes: Vec<
     let out = move o
     out.svg = out.svg.with_image(move href)
     out.image_bytes = .Some(move bytes)
+    out.painter = all_pictures()
     out
 }
 

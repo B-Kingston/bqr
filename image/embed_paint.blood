@@ -33,7 +33,7 @@ priv fn emb_notice(mut embed: EmbedState, notice: ImageNotice) {
 }
 
 priv fn emb_resolve(
-    options: Options, href: str, mut embed: EmbedState,
+    image_bytes: Option<Vec<u8>>, href: str, mut embed: EmbedState,
 ) -> Option<EmbResolved> fails { Error } {
     let kind: EmbKind = .Png
     let data: Vec<u8> = Vec.new<u8>()
@@ -79,7 +79,7 @@ priv fn emb_resolve(
                 .None => { kind = .Svg; data = move decoded.bytes; have = true }
             }
         }
-    } else if options.image_bytes is .Some(bytes) {
+    } else if image_bytes is .Some(bytes) {
         if bytes.len() > MAX_IMAGE_BYTES {
             emb_notice(mut embed, .TooLarge)
             return .None
@@ -574,14 +574,14 @@ priv fn emb_paint_svg(
 }
 
 priv fn paint_embedded_image(
-    options: Options, q: bqr.QrCode, d: Dims, mut pixels: Vec<u8>, mut cov: Vec<u8>,
+    svg: bqr.SvgOptions, image_bytes: Option<Vec<u8>>, q: bqr.QrCode, d: Dims, mut pixels: Vec<u8>, mut cov: Vec<u8>,
     mut embed: EmbedState,
 ) fails { Error } {
-    let href: str = match options.svg.image {
+    let href: str = match svg.image {
         .Some(h) => h,
         .None => return,
     }
-    let resolved: EmbResolved = match emb_resolve(options, href, mut embed)? {
+    let resolved: EmbResolved = match emb_resolve(image_bytes, href, mut embed)? {
         .Some(r) => r,
         .None => return,
     }
@@ -619,9 +619,9 @@ priv fn paint_embedded_image(
         }
     }
     if resolved.kind is .Svg {
-        emb_paint_svg(resolved.data.view_of(), resolved.meta, options.svg, q, d, mut pixels, mut embed)
+        emb_paint_svg(resolved.data.view_of(), resolved.meta, svg, q, d, mut pixels, mut embed)
     } else {
-        emb_paint_raster(options.svg, q, d, resolved.data.view_of(), resolved.kind,
+        emb_paint_raster(svg, q, d, resolved.data.view_of(), resolved.kind,
             actual_w, actual_h, mut pixels, mut cov, mut embed)
     }
 }

@@ -939,3 +939,27 @@ test "data URIs: percent escapes and line breaks give the same picture" {
     assert et_draw_hash("data:image/svg+xml,${doc}")? == svg_want
     assert et_draw_hash("data:image/svg+xml,${spaced}")? == svg_want
 }
+
+test "a picture set without a painter fails, and is drawn once it has one" {
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default())?
+    let uri = et_uri_gif(et_gif())
+    let direct = Options.default()
+    direct.svg.image = .Some(uri.clone())
+    assert (try { to_pixmap(q, direct)? }).err() == .Some(Error.NoPainter)
+    assert (try { to_png(q, direct)? }).err() == .Some(Error.NoPainter)
+    assert Error.NoPainter.message().contains("with_svg")
+    let want = to_pixmap(q, Options.default().with_svg(bqr.SvgOptions.default().with_image(uri.clone())))?
+    direct.painter = all_pictures()
+    assert to_pixmap(q, direct)?.pixels.view_of() == want.pixels.view_of()
+    let late = Options.default().with_svg(bqr.SvgOptions.default())
+    late.svg.image = .Some(uri.clone())
+    assert to_pixmap(q, late)?.pixels.view_of() == want.pixels.view_of()
+    let literal = Options { svg: bqr.SvgOptions.default().with_image(uri) }
+    assert to_pixmap(q, literal)?.pixels.view_of() == want.pixels.view_of()
+    assert to_pixmap(q, want_plain())?.pixels.view_of() != want.pixels.view_of()
+}
+
+/// Shapes and colours need no painter.
+priv fn want_plain() -> Options {
+    Options { svg: bqr.SvgOptions.default().with_shape(.Circle), painter: .None }
+}

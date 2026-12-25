@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Fs } {
         .with_image(logo)
         .with_image_background_color(bqr.Color.from_text("#ffffff"))
     let options = bqr.image.Options.default().with_svg(svg).with_fit_width(370u64)
-    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } => return 1u8 }
+    let png = bqr.image.to_png(code, options) catch { bqr.image.Error.ZeroSize { .. } | bqr.image.Error.TooLarge { .. } | bqr.image.Error.UnsupportedShape | bqr.image.Error.UnsupportedSvgFeature { .. } | bqr.image.Error.NoPainter => return 1u8 }
     std.sys.Fs.write("qr.png", png.into_vec()) catch { std.sys.IoError { .. } => return 1u8 }
     0u8
 }
