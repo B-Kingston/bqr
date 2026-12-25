@@ -1,0 +1,16 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "bqr",
+  "description": "QR code generator library for the Blood programming language (blood-lang): terminal, SVG and PNG output, logos included. Matches the Rust crate fast_qr 0.15.0.",
+  "excludeFolders": [
+    "tests",
+    "**/ported"
+  ],
+  "rules": [
+    "bqr is written for the Blood programming language. Do not guess its API from the Rust crate fast_qr: there is no QRBuilder and no to_file.",
+    "Encode with bqr.encode(input, bqr.Options.default()). input is bytes: b\"text\", or std.bytes.of_str(s) for a str.",
+    "encode fails with bqr.Error (EncodedData, SpecifiedVersion, SpecifiedMode, InvalidSize); handle it with catch.",
+    "SVG comes from bqr.to_svg, PNG from bqr.image.to_png, terminal printing from bqr.io.print. bqr.image and bqr.io are separate packages.",
+    "Install: blood pkg add github:B-Kingston/bqr@v0.1.1 --path bqr (also --path image --name bqr.image, --path io --name bqr.io --caps Env,Fs,Stdio)."
+  ]
+}

@@ -2,7 +2,9 @@
 
 # bqr
 
-bqr is a QR code encoder and terminal, SVG and PNG renderer for Blood, matching fast_qr 0.15.0.
+bqr is a QR code encoder and terminal, SVG and PNG renderer for the Blood programming language, matching fast_qr 0.15.0.
+
+Documentation: [blood-qr.org](https://blood-qr.org/). For coding agents: [llms.txt](https://blood-qr.org/llms.txt).
 
 Requires Blood 0.0.22.
 
