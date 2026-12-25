@@ -808,3 +808,94 @@ test "golden pixels: pictures of any size in any place" {
         assert std.hash.fnv1a(report.pixmap.pixels.view_of()) == c.6
     }
 }
+
+test "picture kinds are told by all their marker bytes" {
+    let cases: [([u8; 12], EmbKind); 4] = [
+        ([0xFF, 0xD8, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0], .Jpeg),
+        ([0x89, 'P', 'N', 'G', 0, 0, 0, 0, 0, 0, 0, 0], .Png),
+        (['G', 'I', 'F', '8', 0, 0, 0, 0, 0, 0, 0, 0], .Gif),
+        (['R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'], .Webp),
+    ]
+    for c in cases {
+        let head: [u8; 12] = c.0
+        assert emb_magic_kind(head) == .Some(c.1)
+        assert emb_magic_kind(head[0..11]) is .None
+        for i in 0u64..12u64 {
+            if head[i] == 0 { continue }
+            let other = head
+            other[i] ^= 0x20
+            assert emb_magic_kind(other) is .None
+        }
+    }
+    assert emb_u32be([1, 2, 3, 4], 0) == 0x01020304
+}
+
+test "JPEG: four channels are CMYK unless Adobe says otherwise" {
+    // start, then an Adobe marker (transform is its last byte), then a frame header
+    let adobe: [u8; 16] = [0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0]
+    for transform in [0u8, 1u8, 2u8] {
+        for channels in [1u8, 3u8, 4u8] {
+            let frame: [u8; 10] = [0xFF, 0xC0, 0, 8, 8, 0, 1, 0, 1, channels]
+            let plain: Vec<u8> = [0xFF, 0xD8]
+            plain.push_bytes(frame)
+            assert emb_jpeg_is_cmyk(plain) == (channels == 4)
+            let marked: Vec<u8> = [0xFF, 0xD8]
+            marked.push_bytes(adobe)
+            marked[17] = transform
+            marked.push_bytes(frame)
+            assert emb_jpeg_is_cmyk(marked) == (channels == 4 && transform == 0)
+        }
+    }
+}
+
+test "nested SVG: spacing and character references do not change the picture" {
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
+    let hashes: Vec<u64> = Vec.new()
+    for doc in [
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><g><rect width='8' height='4' fill='#00ff00'/></g></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' ><g ><rect  width = '8'\n height='4' fill=' #00ff00 ' /></g ></svg\n>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><g><rect width='8' height='4' fill='&#35;00ff00'/></g></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><g><rect width='8' height='4' fill='&#x23;00ff00'/></g></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><defs><rect id='r' width='8' height='4' fill='#00ff00'/></defs><use href='#r' /></svg>",
+    ] {
+        let svg = bqr.SvgOptions.default().with_image(et_svg_uri(doc)).with_image_background_color(bqr.Color.from_text("#ff0000"))
+        let report = to_pixmap_report(q, Options.default().with_svg(svg).with_fit_width(127))?
+        assert report.notices.len() == 0
+        hashes.push(std.hash.fnv1a(report.pixmap.pixels.view_of()))
+    }
+    for h in hashes { assert h == hashes[0] }
+    assert hashes[0] != 7206160924637624283
+}
+
+test "SVG boxes need a width and a height" {
+    assert emb_nzrect(1.0, 2.0, 3.0, 4.0) == .Some((1.0, 2.0, 4.0, 6.0))
+    assert emb_nzrect(1.0, 2.0, 0.0, 4.0) is .None
+    assert emb_nzrect(1.0, 2.0, 3.0, 0.0) is .None
+    assert emb_nzrect(1.0, 2.0, -3.0, 4.0) is .None
+    assert emb_nzrect(1.0, std.f32.INFINITY, 3.0, 4.0) is .None
+}
+
+test "nested SVG: only references to plain characters are written out" {
+    let cases: [(str, str); 12] = [
+        ("&#35;&#x23;&#X23;", "##&#X23;"),
+        ("a&#48;b", "a0b"),
+        ("&#x7e;&#x7E;&#x7f;", "~~&#x7f;"),
+        ("&#33;&#32;&#10;", "!&#32;&#10;"),
+        ("&#60;&#62;&#38;&#34;&#39;", "&#60;&#62;&#38;&#34;&#39;"),
+        ("&amp;#35;", "&amp;#35;"),
+        ("&#;&#x;&#", "&#;&#x;&#"),
+        ("&#35", "&#35"),
+        ("&#3a;", "&#3a;"),
+        ("&#99999999999999999999;", "&#99999999999999999999;"),
+        ("&#x110000;", "&#x110000;"),
+        ("", ""),
+    ]
+    for c in cases {
+        let data = std.bytes.of_str(c.0)
+        emb_decode_char_refs(mut data)
+        assert std.text.from_utf8(data)? == c.1
+    }
+    // An escaped name is still checked: this is `url(#f)` on a filter.
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
+    et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='4' filter='&#117;rl(#f)'/></svg>", .Filter)
+}

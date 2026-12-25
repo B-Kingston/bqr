@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - An embedded SVG length that ends in a bare `e`, such as `2e`, is refused as in fast_qr; it was read as `2`.
+- Colours and links written with numeric character references in an embedded SVG, such as `&#35;00ff00`, are read; the shape was drawn black.
 
 ## [0.1.2] - 2026-12-25
 

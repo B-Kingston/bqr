@@ -1,0 +1,110 @@
+namespace bqr.image
+
+// The curve maths checked against its own definition. Pictures only reach the easy cases:
+// circles and rounded corners, whose arcs are found by the first method tried.
+
+test "cubic roots: every root solves the equation, and none is missed" {
+    // Roots chosen first, so the answer is known: (t - p)(t - q)(t - r) scaled by k.
+    let sets: [(f64, f64, f64); 6] = [
+        (0.1, 0.5, 0.9), (-2.0, 0.25, 3.0), (0.2, 0.3, 7.0), (-1.0, -0.5, 0.75), (0.05, 0.6, 0.65), (0.4, 5.0, 9.0),
+    ]
+    for s in sets {
+        for k in [1.0f64, -3.0, 40.0] {
+            let (p, q, r) = s
+            let found: [f64; 3] = [0.0; 3]
+            let n = cubic_roots_valid_t(k, -k * (p + q + r), k * (p * q + q * r + p * r), -k * p * q * r, mut found)
+            let due: u64 = 0
+            for want in [p, q, r] {
+                if want < 0.0 || want > 1.0 { continue }
+                due += 1
+                let seen = false
+                for i in 0..n { if std.f64.abs(found[i] - want) < 1e-9 { seen = true } }
+                assert seen
+            }
+            assert n == due
+        }
+    }
+}
+
+test "cubic roots: one real root, and a double one" {
+    let found: [f64; 3] = [0.0; 3]
+    // (t - 0.5)(t^2 + 1)
+    assert cubic_roots_valid_t(1.0, -0.5, 1.0, -0.5, mut found) == 1
+    assert std.f64.abs(found[0] - 0.5) < 1e-12
+    // (t - 0.75)(t - 0.75)(t - 0.25): tiny-skia finds only the single root, and so does this.
+    assert cubic_roots_valid_t(1.0, -1.75, 0.9375, -0.140625, mut found) == 1
+    assert std.f64.abs(found[0] - 0.25) < 1e-9
+}
+
+test "quadratic roots: two, one and none" {
+    let found: [f64; 3] = [0.0; 3]
+    assert quad_roots_real(2.0, -3.0, 1.0, mut found) == 2
+    let low = if found[0] < found[1] { found[0] } else { found[1] }
+    assert std.f64.abs(low - 0.5) < 1e-12 && std.f64.abs(found[0] + found[1] - 1.5) < 1e-12
+    assert quad_roots_real(4.0, -4.0, 1.0, mut found) == 1
+    assert std.f64.abs(found[0] - 0.5) < 1e-12
+    assert quad_roots_real(1.0, 0.0, 1.0, mut found) == 0
+}
+
+test "curve and line: the crossing found is on the line" (seed: u64) {
+    let state: u64 = std.u64.wrapping_mul(seed + 1, 0x9E37_79B9_7F4A_7C15) | 1
+    for _ in 0..200 {
+        // Steps of one sign make the curve climb or fall all the way, so it crosses once.
+        let sign: f64 = if rt_next(mut state, 2) == 0 { 1.0 } else { -1.0 }
+        let v: [f64; 4] = [rt_next(mut state, 100).to_f64(); 4]
+        for i in 1u64..4u64 { v[i] = v[i - 1] + sign * (1 + rt_next(mut state, 400)).to_f64() / 8.0 }
+        let src = Cubic64 { p0: pt64(v[0], 0.0), p1: pt64(v[1], 1.0), p2: pt64(v[2], 5.0), p3: pt64(v[3], 6.0) }
+        let line = v[0] + (v[3] - v[0]) * (1 + rt_next(mut state, 98)).to_f64() / 100.0
+        let co = cubic_coeff_axis(v[0], v[1], v[2], v[3])
+        let roots: [f64; 3] = [0.0; 3]
+        assert cubic_roots_valid_t(co.0, co.1, co.2, co.3 - line, mut roots) == 1
+        assert std.f64.abs(point_at_t64(src, roots[0]).x - line) < 1e-6
+        let parts = chop_at_f64(src, roots[0])
+        assert parts[0].x == v[0].to_f32() && parts[0].y == 0.0 && parts[6].x == v[3].to_f32() && parts[6].y == 6.0
+        assert std.f32.abs(parts[3].x - line.to_f32()) < 0.001
+    }
+}
+
+// Expected values are tiny-skia 0.11.4's own, from its Cubic64::search_roots. It compares
+// without `abs` and to within 2.2e-16, so it misses many crossings; this must miss the same.
+// Columns: x and y of the four points, whether the line is upright, where it is, roots.
+test "curve and line: the search finds what tiny-skia's finds" {
+    let cases: [([f64; 8], bool, f64, u64, [f64; 3]); 28] = [
+        ([24.0, 24.0, 0.0, -8.0, 32.0, -24.0, 24.0, 16.0], true, 16.6171875, 0, [0.0, 0.0, 0.0]),
+        ([8.0, -16.0, 0.0, -24.0, -16.0, 32.0, -32.0, -8.0], false, 5.4296875, 0, [0.0, 0.0, 0.0]),
+        ([8.0, -8.0, -8.0, 24.0, 0.0, 32.0, -16.0, -32.0], false, 12.15625, 0, [0.0, 0.0, 0.0]),
+        ([-8.0, -24.0, 0.0, 16.0, -16.0, -32.0, -32.0, 32.0], false, -5.0, 0, [0.0, 0.0, 0.0]),
+        ([8.0, 32.0, 32.0, 24.0, 32.0, -24.0, -16.0, -16.0], false, -13.0, 0, [0.0, 0.0, 0.0]),
+        ([-16.0, -16.0, -8.0, 32.0, 24.0, -24.0, 16.0, 0.0], true, -9.390625, 0, [0.0, 0.0, 0.0]),
+        ([32.0, 24.0, 32.0, -32.0, 0.0, 16.0, 8.0, 24.0], true, 32.0, 1, [0.000000001655684577094184, 0.0, 0.0]),
+        ([-24.0, -8.0, -8.0, -8.0, -16.0, -32.0, -16.0, 32.0], false, -9.79296875, 1, [0.1875, 0.0, 0.0]),
+        ([-32.0, -32.0, 32.0, -24.0, 16.0, 0.0, 16.0, -16.0], true, 17.5, 1, [0.7499999999999998, 0.0, 0.0]),
+        ([8.0, 8.0, -24.0, 8.0, -24.0, -16.0, -8.0, -16.0], false, -10.43359375, 1, [0.6875, 0.0, 0.0]),
+        ([-16.0, -24.0, 32.0, -32.0, 16.0, -16.0, 16.0, 24.0], false, -25.96875, 1, [0.14583333333333334, 0.0, 0.0]),
+        ([0.0, 24.0, 32.0, -8.0, 0.0, -8.0, 0.0, 8.0], true, 13.5, 1, [0.25, 0.0, 0.0]),
+        ([24.0, 16.0, 24.0, 16.0, 16.0, -16.0, -32.0, -16.0], false, 11.0, 1, [0.25, 0.0, 0.0]),
+        ([-24.0, 8.0, -32.0, 8.0, -24.0, 0.0, 32.0, -32.0], false, 7.59375, 1, [0.125, 0.0, 0.0]),
+        ([24.0, 16.0, -24.0, 16.0, 32.0, 8.0, -24.0, 16.0], false, 15.912109375, 1, [0.0625, 0.0, 0.0]),
+        ([16.0, -16.0, -8.0, 16.0, -24.0, 0.0, 32.0, 0.0], true, -5.515625, 1, [0.5625, 0.0, 0.0]),
+        ([0.0, 32.0, 0.0, 24.0, -16.0, -16.0, -8.0, -24.0], true, -10.232421875, 1, [0.8125000000000001, 0.0, 0.0]),
+        ([-8.0, 32.0, -16.0, -16.0, -8.0, -16.0, 16.0, 32.0], false, 16.25, 1, [0.125, 0.0, 0.0]),
+        ([-24.0, 32.0, 24.0, -32.0, 24.0, 32.0, -24.0, -16.0], true, 9.75, 2, [0.375, 0.625, 0.0]),
+        ([24.0, -8.0, -16.0, 16.0, 24.0, 16.0, 0.0, -8.0], false, 9.71875, 2, [0.4375, 0.5625, 0.0]),
+        ([32.0, -8.0, 32.0, 16.0, -24.0, 16.0, -8.0, -8.0], false, 9.71875, 2, [0.4375, 0.5625, 0.0]),
+        ([8.0, 0.0, 0.0, 8.0, 8.0, -32.0, 32.0, -16.0], true, 6.6875, 2, [0.0625, 0.4375, 0.0]),
+        ([24.0, -8.0, -24.0, 32.0, -24.0, 32.0, 24.0, -32.0], true, 15.5625, 2, [0.0625, 0.9375, 0.0]),
+        ([-24.0, 24.0, 8.0, 0.0, -32.0, 0.0, -8.0, 24.0], false, 8.53125, 2, [0.3125, 0.6875, 0.0]),
+        ([-24.0, 8.0, 16.0, -16.0, 16.0, -8.0, -24.0, 32.0], true, -5.71875, 2, [0.1875, 0.8125, 0.0]),
+        ([0.0, 16.0, 24.0, -32.0, 24.0, -32.0, 0.0, 32.0], true, 10.96875, 2, [0.1875, 0.8125, 0.0]),
+        ([-16.0, 8.0, -32.0, -24.0, 16.0, -24.0, -24.0, 8.0], false, -6.625, 2, [0.1875, 0.8125, 0.0]),
+        ([0.0, -8.0, -32.0, 8.0, 32.0, 8.0, 8.0, -8.0], false, -2.75, 2, [0.125, 0.875, 0.0]),
+    ]
+    for c in cases {
+        let p: [f64; 8] = c.0
+        let src = Cubic64 { p0: pt64(p[0], p[1]), p1: pt64(p[2], p[3]), p2: pt64(p[4], p[5]), p3: pt64(p[6], p[7]) }
+        let roots: [f64; 3] = [0.0; 3]
+        let n = search_roots_intersect(src, c.1, c.2, mut roots)
+        assert n == c.3
+        for i in 0..n { assert std.f64.abs(roots[i] - c.4[i]) < 1e-12 }
+    }
+}

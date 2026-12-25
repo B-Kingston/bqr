@@ -531,8 +531,8 @@ priv fn search_roots_intersect(src: Cubic64, vertical: bool, intercept: f64, mut
     extrema += infl
     extreme_ts[extrema] = 0.0f64
     extrema += 1u64
+    // The end stays past the count: each turn below looks from one entry to the next.
     extreme_ts[extrema] = 1.0f64
-    extrema += 1u64
     // insertion sort ascending (cmp_f64 treats NaN equal to everything)
     let si: u64 = 1u64
     while si < extrema {

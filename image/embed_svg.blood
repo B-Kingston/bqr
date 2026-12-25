@@ -127,6 +127,39 @@ priv fn emb_entity_ok(data: [u8], amp: u64, end: u64) -> bool {
         || emb_span_eq(data, ns, i, "apos")
 }
 
+/// Writes numeric references to plain characters, such as `&#35;` for `#`, as the characters:
+/// Blood's `svg` package reads colours and links without decoding them. References to markup,
+/// spaces, control or non-ASCII characters, and broken ones, stay as they are.
+priv fn emb_decode_char_refs(mut data: Vec<u8>) {
+    let n = data.len()
+    let from: u64 = 0
+    let to: u64 = 0
+    while from < n {
+        let next = from + 1
+        let b = data[from]
+        if b == '&' && from + 2 < n && data[from + 1] == '#' {
+            let hex = data[from + 2] == 'x'
+            let i = from + (if hex { 3 } else { 2 })
+            let value: u32 = 0
+            while i < n && value < 0x7F {
+                let digit = emb_hex_val(data[i])
+                if digit < 0 || (!hex && digit > 9) { break }
+                value = value * (if hex { 16 } else { 10 }) + digit.to_u32()
+                i += 1
+            }
+            let plain = value > 0x20 && value < 0x7F && value != '<' && value != '>' && value != '&' && value != '"' && value != 0x27
+            if plain && i < n && data[i] == ';' {
+                b = value.to_u8()
+                next = i + 1
+            }
+        }
+        data[to] = b
+        to += 1
+        from = next
+    }
+    data.truncate(to)
+}
+
 priv fn emb_text_entities_ok(data: [u8], start: u64, end: u64) -> bool {
     let i = start
     while i < end {

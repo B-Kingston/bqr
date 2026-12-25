@@ -114,6 +114,7 @@ priv fn emb_resolve(
                 }
             }
         }
+        emb_decode_char_refs(mut svg_data)
         match emb_svg_check(svg_data.view_of()) {
             .Ok { meta } => {
                 let sized: SvgMeta = emb_svg_restore_size(svg_data.view_of(), meta)
