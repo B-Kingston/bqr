@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.svg" alt="bqr logo" width="180"></p>
+<p align="center"><img src="docs/social.png" alt="bqr: QR code generator for the Blood language. SVG, PNG, terminal." width="600"></p>
 
 # bqr
 
