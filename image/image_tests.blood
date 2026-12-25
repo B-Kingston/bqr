@@ -778,3 +778,16 @@ test "golden pixels: every shape at odd sizes, versions and margins" {
         assert std.hash.fnv1a(p.pixels.view_of()) == c.4
     }
 }
+
+test "slopes of edges longer than 512 pixels" {
+    // 26.6 in, 16.16 out: the same division on both sides of the short cut for small numbers
+    for a in [1i32, 64i32, 32767i32, 32768i32, 40000i32, 1000000i32] {
+        for b in [64i32, 6400i32, 640000i32] {
+            let exact: i64 = a.to_i64() * 65536 / b.to_i64()
+            if exact > 2147483647 { continue }
+            assert fdot6_div(a, b).to_i64() == exact
+            assert fdot6_div(-a, b).to_i64() == -exact
+        }
+    }
+    assert fdot6_div(1000000, 1) == 2147483647
+}

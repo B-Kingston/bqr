@@ -899,3 +899,43 @@ test "nested SVG: only references to plain characters are written out" {
     let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
     et_expect_feature(q, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='4' filter='&#117;rl(#f)'/></svg>", .Filter)
 }
+
+/// The pixels drawn with this picture, which must be drawn without a notice.
+priv fn et_draw_hash(move href: str) -> u64 needs { std.test.Asserts } fails { bqr.Error, Error } {
+    let q = bqr.encode(b"fast_qr bench", bqr.Options.default().with_ecl(.M).with_version(.V03))?
+    let svg = bqr.SvgOptions.default().with_image(move href).with_image_background_color(bqr.Color.from_text("#ff0000"))
+    let report = to_pixmap_report(q, Options.default().with_svg(svg).with_fit_width(127))?
+    assert report.notices.len() == 0
+    std.hash.fnv1a(report.pixmap.pixels.view_of())
+}
+
+test "nested SVG: comments, CDATA and instructions hold no shapes, and styles may be spaced" {
+    let head = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'>"
+    let symbol = "<symbol id='s' viewBox='0 0 4 4'><rect width='4' height='2' fill='#00ff00'/></symbol>"
+    let decoy = "<symbol id='s' viewBox='0 0 4 4'><rect width='1' height='4' fill='#0000ff'/></symbol>"
+    let shown = "<use href='#s' width='8' height='8'/></svg>"
+    let want = et_draw_hash(et_svg_uri("${head}${symbol}${shown}"))?
+    for junk in ["<!--${decoy}-->", "<!-- > -->", "<!---->", "<desc><![CDATA[${decoy}]]></desc>", "<?note ${decoy}?>"] {
+        assert et_draw_hash(et_svg_uri("${head}${junk}${symbol}${shown}"))? == want
+        assert et_draw_hash(et_svg_uri("${head}${symbol}${junk}${shown}"))? == want
+    }
+    let plain = et_draw_hash(et_svg_uri("${head}<rect width='8' height='4' fill='#00ff00'/></svg>"))?
+    for style in ["fill:#00ff00", " fill : #00ff00 ; ", ";;fill:#00ff00", "nonsense; fill:#00ff00;"] {
+        assert et_draw_hash(et_svg_uri("${head}<rect width='8' height='4' style='${style}'/></svg>"))? == plain
+    }
+}
+
+test "data URIs: percent escapes and line breaks give the same picture" {
+    let b64 = et_gif()
+    let want = et_draw_hash(et_uri_gif(b64))?
+    let escaped = b64.replace("A", "%41")
+    assert et_draw_hash("data:image/gif;base64,${escaped}")? == want
+    let head = b64[0..10]
+    let tail = b64[10..]
+    assert et_draw_hash("data:image/gif;base64,${head}\r\n\t${tail}")? == want
+    let doc = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><desc>100% x</desc><rect width='100%' height='4' fill='rgb(0,255,0)'/></svg>"
+    let spaced = doc.replace("<", "%3C").replace(">", "%3e").replace(" ", "%20")
+    let svg_want = et_draw_hash(et_svg_uri(doc))?
+    assert et_draw_hash("data:image/svg+xml,${doc}")? == svg_want
+    assert et_draw_hash("data:image/svg+xml,${spaced}")? == svg_want
+}

@@ -130,3 +130,16 @@ test "clone copies the bits independently" {
     b.set(11, 11, !b.is_dark(11, 11))
     assert a.is_dark(11, 11) != b.is_dark(11, 11)
 }
+
+test "set and toggle change the one module asked for, all across the largest code" {
+    let q = QrCode.default(177)?
+    for y in 0..177 { for x in 0..177 { q.set(y, x, (x * 7 + y * 3) % 5 < 2) } }
+    for y in 0..177 { for x in 0..177 { assert q.is_dark(y, x) == ((x * 7 + y * 3) % 5 < 2) } }
+    for y in 0..177 { for x in 0..177 { if (x + y) % 3 == 0 { q.toggle(y, x) } } }
+    for y in 0..177 {
+        for x in 0..177 {
+            let dark = (x * 7 + y * 3) % 5 < 2
+            assert q.is_dark(y, x) == (if (x + y) % 3 == 0 { !dark } else { dark })
+        }
+    }
+}
