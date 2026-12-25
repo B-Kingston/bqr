@@ -297,13 +297,13 @@ pub enum ImageNotice { NotAPath, InvalidDataUri, InvalidBase64,
 Pixels are straight (non-premultiplied) RGBA8, row-major, four bytes per pixel;
 this differs from fast_qr's public premultiplied `Pixmap`. `to_png` uses a 1-bit
 indexed PNG for the two-colour square case, compressed by `image/deflate.blood`
-(repeated rows become copies) or, up to 1 KB with few repeats, by
-`std.compress.deflate`; the `image` package's filtered RGB/RGBA PNG encoder for
+(repeated rows become copies; pictures up to 1 KB with few repeats are parsed as
+`std.compress.deflate` does, without linking it); the `image` package's filtered RGB/RGBA PNG encoder for
 other images up to its raster limit (adaptive row filters chosen by sampling),
 and an unfiltered fallback for larger images.
 Without shapes or a logo, `plain_png` and `plain_pixmap` give the same output as
 `to_png` and `to_pixmap` for opaque colours. A program that calls only them is
-about 0.4 MB or less, not 1.9 MB, and uses less memory.
+about 0.2 MB, not 1.9 MB, and uses less memory.
 Notices describe broken or skipped embedded pictures; they never cause failure.
 Data URIs and declared SVG decode in-package. Local paths need bytes in
 `Options.image_bytes` (use `bqr.io.read_image_file`); the rasterizer never opens

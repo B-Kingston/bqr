@@ -98,6 +98,7 @@ priv struct Premul {
     a: u8
 }
 
+@inline
 priv fn premul_of(c: Rgba) -> Premul {
     if c.a == 255u8 {
         return Premul { r: c.r, g: c.g, b: c.b, a: 255u8 }
@@ -198,6 +199,7 @@ priv fn build_layers(svg: bqr.SvgOptions) -> Vec<Layer> fails { Error } {
     out
 }
 
+@inline
 priv fn uses_only_square(layers: [Layer]) -> bool {
     let i: u64 = 0u64
     while i < layers.len() {
@@ -207,6 +209,7 @@ priv fn uses_only_square(layers: [Layer]) -> bool {
     true
 }
 
+@inline
 priv fn last_painted(layers: [Layer]) -> Option<Rgba> {
     let found: Option<Rgba> = .None
     let i: u64 = 0u64
@@ -253,6 +256,7 @@ priv struct Dims {
     modules: u64
 }
 
+@inline
 priv fn compute_dims(q: bqr.QrCode, options: Options) -> Dims fails { Error } {
     fit_dims(q, options.svg.margin, options.fit_width, options.fit_height)?
 }
@@ -587,6 +591,7 @@ pub fn to_pixmap(q: bqr.QrCode, options: Options) -> Pixmap fails { Error } {
 
 // True when the final image has exactly two solid colours and no alpha blending:
 // all layers are Square, and the last painted layer (if any) is opaque.
+@inline
 priv fn palette_ready(layers: [Layer]) -> bool {
     if !uses_only_square(layers) { return false }
     match last_painted(layers) {
@@ -602,7 +607,7 @@ priv fn palette_rows(q: bqr.QrCode, margin: u64, d: Dims, has_fg: bool) -> Repea
     let n: u64 = q.size()
     let edges: [u64; 178] = module_edges(n, margin, d.factor, d.width)
     let stride: u64 = (d.width + 7) / 8 + 1
-    let rows = RepeatedRows { bytes: Vec.filled((n + 2) * stride, 0), stride, counts: Vec.with_capacity(n + 2) }
+    let rows = RepeatedRows { bytes: Vec.filled((n + 2) * stride + 16, 0), stride, counts: Vec.with_capacity(n + 2) }
     if !has_fg {
         rows.bytes.truncate(stride)
         rows.counts.push(d.height)
@@ -612,12 +617,29 @@ priv fn palette_rows(q: bqr.QrCode, margin: u64, d: Dims, has_fg: bool) -> Repea
     for y in 0..n {
         if edges[y] == edges[y + 1] { continue }
         let at: u64 = rows.counts.len() * stride + 1
-        dark_runs(q, y, { a, b => set_bits(mut rows.bytes.view_of_mut(), at, edges[a], edges[b]) })
+        if d.factor == 1.0 {
+            set_modules(mut rows.bytes.view_of_mut(), at, q, y, margin)
+        } else {
+            dark_runs(q, y, { a, b => set_bits(mut rows.bytes.view_of_mut(), at, edges[a], edges[b]) })
+        }
         rows.counts.push(edges[y + 1] - edges[y])
     }
     if edges[n] < d.height { rows.counts.push(d.height - edges[n]) }
     rows.bytes.truncate(rows.counts.len() * stride)
     rows
+}
+
+/// Sets a bit for each dark module in row `y`, from bit `from` counted from the top bit of
+/// byte `at`. Reaches up to 16 bytes past the row, but leaves those as they are.
+priv fn set_modules(mut bytes: [u8], at: u64, q: bqr.QrCode, y: u64, from: u64) {
+    for wi in 0..bqr.ROW_WORDS {
+        let bits: u64 = std.u64.reverse_bits(row_dark_bits(q, q.size(), y, wi))
+        if bits == 0 { continue }
+        let i: u64 = at + (from + wi * 64 >> 3)
+        let shift: u64 = from & 7
+        std.bytes.store_u64_be_slice(mut bytes, i, std.bytes.load_u64_be(bytes, i) | bits >> shift)
+        if shift > 0 { bytes[i + 8] |= (bits << (64 - shift) >> 56).to_u8() }
+    }
 }
 
 /// Sets bits `from..to` counted from the top bit of byte `at`.
