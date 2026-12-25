@@ -76,6 +76,95 @@ test "deflate: code lengths keep to the limit and fill the code" {
     for i in 0..30 { assert lone[i] == if i == 4 { 1 } else { 0 } }
 }
 
+test "deflate: limited code lengths are the shortest there are" {
+    // Every split of the code space among six symbols is tried.
+    let state: u64 = 3
+    for _ in 0..60 {
+        let freq: [u32; 6] = [0; 6]
+        for i in 0..6 { freq[i] = (1u64 << t_noise(mut state) % 12).to_u32() + (t_noise(mut state) % 5).to_u32() }
+        let lens: [u8; 6] = [0; 6]
+        code_lengths(freq, 3, mut lens)
+        let bits: u64 = 0
+        let room: u64 = 0
+        for i in 0..6 {
+            bits += freq[i].to_u64() * lens[i].to_u64()
+            room += 8u64 >> lens[i].to_u64()
+        }
+        assert room == 8
+        for pick in 0..729u64 {
+            let rest: u64 = pick
+            let used: u64 = 0
+            let cost: u64 = 0
+            for i in 0..6 {
+                let len: u64 = 1 + rest % 3
+                rest /= 3
+                used += 8u64 >> len
+                cost += freq[i].to_u64() * len
+            }
+            assert used > 8 || cost >= bits
+        }
+    }
+}
+
+test "deflate: small codes without repeats are never larger than from std.compress.deflate" {
+    let checked: u64 = 0
+    for v in 1..18 {
+        let version = bqr.Version.from_number(v) ?? .V01
+        for mask in 0..8 {
+            for text in ["fast_qr bench", "HELLO WORLD 1234"] {
+                let o = bqr.Options.default().with_version(version).with_ecl(.L).with_mask(bqr.Mask.from_number(mask) ?? .Fields)
+                let q = bqr.encode(std.bytes.of_str(text), o) catch { _ => { assert false; return } }
+                for margin in [0u64, 1, 2, 4, 10, 25] {
+                    let d: Dims = fit_dims(q, margin, .None, .None) catch { _ => { assert false; return } }
+                    let rows = palette_rows(q, margin, d, true)
+                    let raw: Vec<u8> = t_expand(rows)
+                    // Others go to `tokenize`, which is for rows that repeat.
+                    if raw.len() > SMALL_PICTURE || raw.len() / rows.stride >= 2 * rows.counts.len() { continue }
+                    assert t_round_trip(rows) <= std.compress.deflate.deflate_zlib_level(raw, 9).len()
+                    checked += 1
+                }
+            }
+        }
+    }
+    assert checked > 1000
+}
+
+test "deflate: a small picture gets the smallest kind of block" {
+    let state: u64 = 5
+    let noise: Vec<u8> = Vec.new()
+    for _ in 0..600 { noise.push((t_noise(mut state) & 0xff).to_u8()) }
+    let text: Vec<u8> = Vec.new()
+    for i in 0..600 { text.push([1u8, 2, 3, 5, 9, 200][t_noise(mut state) % 6] + (i / 200).to_u8()) }
+    let short: Vec<u8> = Vec.new()
+    for i in 0..12u64 { short.push(i.to_u8()) }
+    assert small_block(noise).kind is .Stored
+    assert small_block(short).kind is .Fixed
+    assert small_block(text).kind is .Dynamic
+    for raw in [noise, short, text] {
+        // One row that is the whole picture, and two halves.
+        for n in [1u64, 2] {
+            let rows = RepeatedRows { bytes: raw.clone(), stride: raw.len() / n, counts: Vec.filled(n, 1) }
+            let _ = t_round_trip(rows)
+        }
+    }
+}
+
+test "PNG: rows of whole modules equal rows drawn run by run" {
+    for v in 1..41 {
+        let q = bqr.encode(b"rows", bqr.Options.default().with_version(bqr.Version.from_number(v) ?? .V01)) catch { _ => { assert false; return } }
+        for margin in 0..9 {
+            let d: Dims = fit_dims(q, margin, .None, .None) catch { _ => { assert false; return } }
+            let rows = palette_rows(q, margin, d, true)
+            let row: u64 = if margin > 0 { 1 } else { 0 }
+            for y in 0..q.size() {
+                let want: Vec<u8> = Vec.filled(rows.stride, 0)
+                dark_runs(q, y, { a, b => set_bits(mut want.view_of_mut(), 1, margin + a, margin + b) })
+                assert rows.bytes.view_of()[(row + y) * rows.stride..(row + y + 1) * rows.stride] == want.view_of()
+            }
+        }
+    }
+}
+
 test "deflate: pictures of any row size and repeat count come back" {
     let state: u64 = 1
     for round in 0..300 {

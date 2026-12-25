@@ -121,7 +121,7 @@ priv fn read_stream64(cw: [u8], bitpos: u64) -> u64 {
     }
 }
 
-@cold
+@inline
 priv fn read_stream64_tail(cw: [u8], at: u64, r: u64) -> u64 {
     let v: u64 = 0
     for i in 0..8 {
