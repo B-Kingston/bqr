@@ -1,0 +1,46 @@
+namespace bqr.image
+
+test "plain: PNG and pixels are what the full renderer gives" {
+    for v in [1u64, 7, 40] {
+        let version = bqr.Version.from_number(v) ?? .V01
+        let q = bqr.encode(b"plain", bqr.Options.default().with_version(version)) catch { _ => { assert false; return } }
+        for margin in [0u64, 4] {
+            for width in [q.size(), 200, 370] {
+                let svg = bqr.SvgOptions.default().with_margin(margin)
+                    .with_module_color(bqr.Color.from_text("#123456")).with_background_color(bqr.Color.from_text("#fedcba"))
+                let full = Options.default().with_svg(svg).with_fit_width(width)
+                let plain = PlainOptions.default().with_margin(margin)
+                    .with_colors([0x12, 0x34, 0x56, 255], [0xfe, 0xdc, 0xba, 255]).with_fit_width(width)
+                let a = to_png(q, full) catch { _ => { assert false; return } }
+                let b = plain_png(q, plain) catch { _ => { assert false; return } }
+                assert a.view_of() == b.view_of()
+                let x = to_pixmap(q, full) catch { _ => { assert false; return } }
+                let y = plain_pixmap(q, plain) catch { _ => { assert false; return } }
+                assert x.width == y.width && x.height == y.height && x.pixels.view_of() == y.pixels.view_of()
+            }
+        }
+    }
+}
+
+test "plain: colours keep their alpha, in the PNG and the pixels" {
+    let q = bqr.encode(b"clear", bqr.Options.default()) catch { _ => { assert false; return } }
+    let o = PlainOptions.default().with_colors([9, 8, 7, 200], [255, 255, 255, 0]).with_fit_height(300)
+    let pix = plain_pixmap(q, o) catch { _ => { assert false; return } }
+    let dec = t_decode_png_fail(plain_png(q, o) catch { _ => { assert false; return } })
+    assert dec.has_trns && dec.pixels.view_of() == pix.pixels.view_of()
+    assert pix.pixels.view_of()[0..4] == [255u8, 255, 255, 0]
+    // The first module of a finder is dark, one margin in.
+    let at: u64 = (pix.width + 1) * (4 * pix.width / (q.size() + 8) + 1) * 4
+    assert pix.pixels.view_of()[at..at + 4] == [9u8, 8, 7, 200]
+}
+
+test "plain: sizes out of range fail as in the full renderer" {
+    let q = bqr.encode(b"size", bqr.Options.default()) catch { _ => { assert false; return } }
+    for o in [PlainOptions.default().with_fit_width(0), PlainOptions.default().with_fit_width(20_000), PlainOptions.default().with_margin(std.u64.MAX)] {
+        let full = Options.default().with_svg(bqr.SvgOptions.default().with_margin(o.margin))
+        full.fit_width = o.fit_width
+        let want = match (try { to_png(q, full)? }) { .Ok(_) => { assert false; return }, .Err(e) => e }
+        assert (try { plain_png(q, o)? }) is .Err(e) && e == want
+        assert (try { plain_pixmap(q, o)? }) is .Err(e) && e == want
+    }
+}

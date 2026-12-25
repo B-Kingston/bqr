@@ -157,7 +157,7 @@ test "alignment_pattern_positions" {
         let count = ALIGN_COUNTS[vi]
         let base = ALIGN_OFFSETS[vi]
         assert count == expected.len()
-        for i in 0..count { assert ALIGN_CENTERS[base + i] == expected[i] }
+        for i in 0..count { assert ALIGN_CENTERS[base + i].to_u64() == expected[i] }
         vi += 1u64
     }
 }

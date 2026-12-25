@@ -1,0 +1,163 @@
+namespace bqr.image
+
+priv fn t_inflate(z: [u8], size: u64) -> Vec<u8> {
+    let options = std.compress.deflate.Options.default()
+    options.max_out = size
+    std.compress.deflate.inflate_zlib(z, options) catch { _ => { assert false; Vec.new() } }
+}
+
+/// The picture with every repeat written out.
+priv fn t_expand(rows: RepeatedRows) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for r in 0..rows.counts.len() {
+        for _ in 0..rows.counts[r] { out.push_bytes(rows.bytes.view_of()[r * rows.stride..(r + 1) * rows.stride]) }
+    }
+    out
+}
+
+priv fn t_round_trip(rows: RepeatedRows) -> u64 {
+    let raw: Vec<u8> = t_expand(rows)
+    let z: Vec<u8> = Vec.new()
+    zlib_rows(rows, mut z)
+    assert t_inflate(z, raw.len()).view_of() == raw.view_of()
+    assert adler_rows(rows) == std.compress.deflate.adler32(raw)
+    z.len()
+}
+
+/// Repeatable noise.
+priv fn t_noise(mut state: u64) -> u64 {
+    state = std.u64.wrapping_mul(state, 6364136223846793005).wrapping_add(1442695040888963407)
+    state >> 33
+}
+
+test "deflate: length and distance symbols cover their ranges without gaps" {
+    // RFC 1951, 3.2.5: each symbol starts where the one before it ends.
+    let next: u64 = 3
+    for s in 257..285 {
+        let (_, extra, _) = length_symbol(next)
+        for v in 0..1u64 << extra {
+            // 258 has a symbol of its own.
+            if next + v == 258 { continue }
+            assert length_symbol(next + v) == (s, extra, v)
+        }
+        next += 1u64 << extra
+    }
+    assert next == 259 && length_symbol(258) == (285, 0, 0)
+    next = 1
+    for s in 0..30 {
+        let (_, extra, _) = distance_symbol(next)
+        for v in 0..1u64 << extra { assert distance_symbol(next + v) == (s, extra, v) }
+        next += 1u64 << extra
+    }
+    assert next == 32769
+}
+
+test "deflate: code lengths keep to the limit and fill the code" {
+    // Fibonacci counts make the deepest tree there is.
+    let freq: [u32; 30] = [0; 30]
+    freq[0] = 1
+    freq[1] = 1
+    for i in 2..30 { freq[i] = freq[i - 1] + freq[i - 2] }
+    for limit in [5u64, 7, 15] {
+        let lens: [u8; 30] = [0; 30]
+        code_lengths(freq, limit, mut lens)
+        let used: u64 = 0
+        for i in 0..30 {
+            assert lens[i] > 0 && lens[i].to_u64() <= limit
+            assert i == 0 || lens[i] <= lens[i - 1]
+            used += 1u64 << (limit - lens[i].to_u64())
+        }
+        assert used == 1u64 << limit
+    }
+    let lone: [u8; 30] = [9; 30]
+    let one: [u32; 30] = [0; 30]
+    one[4] = 3
+    code_lengths(one, 15, mut lone)
+    for i in 0..30 { assert lone[i] == if i == 4 { 1 } else { 0 } }
+}
+
+test "deflate: pictures of any row size and repeat count come back" {
+    let state: u64 = 1
+    for round in 0..300 {
+        let stride: u64 = if round < 40 { 2 + round % 4 } else { 2 + t_noise(mut state) % 700 }
+        let n: u64 = 1 + t_noise(mut state) % 40
+        // From one value a byte to nearly all of them.
+        let mask: u64 = [0u64, 1, 0x81, 0xff][t_noise(mut state) % 4]
+        let rows = RepeatedRows { bytes: Vec.new(), stride, counts: Vec.new() }
+        for r in 0..n {
+            rows.counts.push(1 + t_noise(mut state) % [1u64, 3, 9, 300][round % 4])
+            let again: bool = r > 0 && t_noise(mut state) % 4 == 0
+            rows.bytes.push(0)
+            for i in 1..stride {
+                let from: u64 = r * stride + i
+                rows.bytes.push(if again { rows.bytes[from - stride] } else { (t_noise(mut state) & mask).to_u8() })
+            }
+        }
+        let _ = t_round_trip(rows)
+    }
+}
+
+test "deflate: a match never goes back further than 32768 bytes" {
+    // Equal rows with so many repeats between them that only near ones are in reach.
+    let rows = RepeatedRows { bytes: Vec.new(), stride: 101, counts: Vec.new() }
+    let state: u64 = 7
+    let first: Vec<u8> = Vec.new()
+    for _ in 0..100 { first.push((t_noise(mut state) & 0xff).to_u8()) }
+    for r in 0..6 {
+        rows.bytes.push(0)
+        if r % 2 == 0 { rows.bytes.push_bytes(first) } else { rows.bytes.push_bytes([r.to_u8(); 100]) }
+        rows.counts.push([330u64, 322, 323, 324, 325, 326][r])
+    }
+    let _ = t_round_trip(rows)
+}
+
+test "PNG: decoded pixels equal the pixmap at every scale, margin and version" {
+    for v in [1u64, 2, 7, 40] {
+        let version = bqr.Version.from_number(v) ?? .V01
+        let q = bqr.encode(b"scale", bqr.Options.default().with_version(version)) catch { _ => { assert false; return } }
+        for margin in [0u64, 1, 4, 300] {
+            let modules: u64 = q.size() + 2 * margin
+            // Smaller than the code, odd fractions, and whole modules.
+            for width in [2u64, 7, modules / 2, modules, modules + 5, modules * 2, modules * 5 / 2] {
+                let svg = bqr.SvgOptions.default().with_margin(margin)
+                let options = Options.default().with_svg(svg).with_fit_width(width)
+                let pix = to_pixmap(q, options) catch { _ => { assert false; return } }
+                let dec = t_decode_png_fail(to_png(q, options) catch { _ => { assert false; return } })
+                assert dec.width == pix.width && dec.height == pix.height
+                assert dec.pixels.view_of() == pix.pixels.view_of()
+            }
+        }
+    }
+}
+
+test "PNG: a code without a dark colour is one plain picture" {
+    let q = bqr.encode(b"none", bqr.Options.default()) catch { _ => { assert false; return } }
+    let svg = bqr.SvgOptions.default().with_module_color(bqr.Color.from_text("none"))
+    let options = Options.default().with_svg(svg).with_fit_width(290)
+    let pix = to_pixmap(q, options) catch { _ => { assert false; return } }
+    let dec = t_decode_png_fail(to_png(q, options) catch { _ => { assert false; return } })
+    assert dec.pixels.view_of() == pix.pixels.view_of()
+    for b in pix.pixels { assert b == 255 }
+}
+
+test "pixmap: stacked translucent squares blend as one layer after another" {
+    let q = bqr.encode(b"layers", bqr.Options.default()) catch { _ => { assert false; return } }
+    let svg = bqr.SvgOptions.default()
+        .with_background_color(bqr.Color.from_text("#20406080"))
+        .with_shape_color(.Square, bqr.Color.from_text("#ff000080"))
+        .with_shape_color(.Square, bqr.Color.from_text("#00ff0040"))
+    let pix = to_pixmap(q, Options.default().with_svg(svg)) catch { _ => { assert false; return } }
+    let bg: Premul = premul_of(Rgba { r: 0x20, g: 0x40, b: 0x60, a: 0x80 })
+    let one: Premul = blend_cov(bg, premul_of(Rgba { r: 255, g: 0, b: 0, a: 0x80 }), 255)
+    let two: Rgba = demultiply(blend_cov(one, premul_of(Rgba { r: 0, g: 255, b: 0, a: 0x40 }), 255))
+    let light: Rgba = demultiply(bg)
+    for y in 0..pix.height {
+        for x in 0..pix.width {
+            let inside: bool = y >= 4 && x >= 4 && y < q.size() + 4 && x < q.size() + 4
+            let want: Rgba = if inside && q.is_dark(y - 4, x - 4) { two } else { light }
+            let at: u64 = (y * pix.width + x) * 4
+            assert pix.pixels[at] == want.r && pix.pixels[at + 1] == want.g
+            assert pix.pixels[at + 2] == want.b && pix.pixels[at + 3] == want.a
+        }
+    }
+}

@@ -287,11 +287,26 @@ priv fn finish_color_list(mut s: Stream, mut color: Rgba) -> Option<Rgba> {
     .Some(color)
 }
 
+/// `x % 360.0`, exactly. The operator would call `fmod`, and be all that a drawing
+/// program needs the C maths library for.
+priv fn mod_360(x: f64) -> f64 {
+    if !x.is_finite() { return x - x }
+    let rest: f64 = std.f64.abs(x)
+    let step: f64 = 360.0
+    while step <= rest / 2.0 { step *= 2.0 }
+    // Long division in binary: no step rounds.
+    while step >= 360.0 {
+        if rest >= step { rest -= step }
+        step /= 2.0
+    }
+    if x < 0.0 { -rest } else { rest }
+}
+
 priv fn parse_hsl(mut s: Stream) -> Option<Rgba> {
     if s_curr(s) != .Some('(') { return .None }
     s.pos += 1u64
     let hue_in: f64 = parse_list_number(mut s)?
-    let hue: f64 = ((hue_in % 360.0) + 360.0) % 360.0
+    let hue: f64 = mod_360(mod_360(hue_in) + 360.0)
     let sat_in: f64 = parse_list_number_or_percent(mut s)?
     let saturation: f64 = clamp_f64_01(sat_in)
     let light_in: f64 = parse_list_number_or_percent(mut s)?

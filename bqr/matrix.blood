@@ -52,7 +52,7 @@ priv fn types_span(version: Version, y: u64, x0: u64, x1: u64, mut out: [u8]) {
             let iy: u64 = 100u64
             let k: u64 = 0u64
             while k < count {
-                let g: u64 = ALIGN_CENTERS[base + k]
+                let g: u64 = ALIGN_CENTERS[base + k].to_u64()
                 if g >= ylo && g <= yhi { iy = k }
                 k += 1u64
             }
@@ -60,7 +60,7 @@ priv fn types_span(version: Version, y: u64, x0: u64, x1: u64, mut out: [u8]) {
                 let ix: u64 = 0u64
                 while ix < count {
                     if !((iy == 0u64 && (ix == last || ix == 0u64)) || (iy == last && ix == 0u64)) {
-                        let cx: u64 = ALIGN_CENTERS[base + ix]
+                        let cx: u64 = ALIGN_CENTERS[base + ix].to_u64()
                         span_set(mut out, 2u8, cx - 2u64, cx + 3u64, x0, x1)
                     }
                     ix += 1u64

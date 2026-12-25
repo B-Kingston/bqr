@@ -254,13 +254,16 @@ priv struct Dims {
 }
 
 priv fn compute_dims(q: bqr.QrCode, options: Options) -> Dims fails { Error } {
-    let margin: u64 = options.svg.margin
+    fit_dims(q, options.svg.margin, options.fit_width, options.fit_height)?
+}
+
+priv fn fit_dims(q: bqr.QrCode, margin: u64, fit_width: Option<u64>, fit_height: Option<u64>) -> Dims fails { Error } {
     let modules: u64 = margin.saturating_mul(2u64).saturating_add(q.size())
     if modules > MAX_MODULE_SIDE {
         fail Error.TooLarge { width: modules, height: modules }
     }
     let wf: f32 = modules.to_f32()
-    let factor: f32 = match (options.fit_width, options.fit_height) {
+    let factor: f32 = match (fit_width, fit_height) {
         (.Some(fw), .Some(fh)) => {
             let a: f32 = fw.to_f32() / wf
             let b: f32 = fh.to_f32() / wf
@@ -365,56 +368,71 @@ priv fn apply_square_row(mut row: [u8], q: bqr.QrCode, y: u64, layer: Layer, mar
     }
 }
 
-// Renders all-square layers into a premultiplied RGBA buffer, repeating each finished row
-// across the pixel rows of its module row.
-priv fn render_square(q: bqr.QrCode, layers: [Layer], margin: u64, factor: f32, width: u64, height: u64, bg: Premul) -> Vec<u8> {
-    let total: u64 = width * height * 4u64
-    let pixels: Vec<u8> = Vec.filled(total, 0u8)
-    let row: Vec<u8> = Vec.filled(width * 4u64, 0u8)
-    // fill a background row once
-    let bg_row: Vec<u8> = Vec.with_capacity(width * 4u64)
-    let i: u64 = 0u64
-    while i < width {
-        bg_row.push_byte(bg.r)
-        bg_row.push_byte(bg.g)
-        bg_row.push_byte(bg.b)
-        bg_row.push_byte(bg.a)
-        i += 1u64
-    }
-    // top margin rows
-    let top_rows: u64 = clamp_edge(edge_round(margin, factor), height)
-    let py: u64 = 0u64
-    while py < top_rows {
-        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), bg_row.view_of())
-        py += 1u64
-    }
-    // module rows
-    let n: u64 = q.size()
-    let y: u64 = 0u64
-    while y < n {
-        let y0: u64 = clamp_edge(edge_round(y + margin, factor), height)
-        let y1: u64 = clamp_edge(edge_round(y + 1u64 + margin, factor), height)
-        if y1 > y0 {
-            let _ = std.slice.copy_bytes(mut row.view_of_mut(), bg_row.view_of())
-            let li: u64 = 0u64
-            while li < layers.len() {
-                apply_square_row(mut row.view_of_mut(), q, y, layers[li], margin, factor, width)
-                li += 1u64
-            }
-            let rp: u64 = y0
-            while rp < y1 {
-                let _ = std.slice.copy_bytes(mut pixels.slice_mut(rp * width * 4u64, (rp + 1u64) * width * 4u64), row.view_of())
-                rp += 1u64
-            }
+/// Pixel edges of the modules along either side: module `i` is drawn from edge `i`
+/// up to edge `i + 1`. Edge 0 also ends the margin before the code.
+priv fn module_edges(n: u64, margin: u64, factor: f32, limit: u64) -> [u64; 178] {
+    let edges: [u64; 178] = [0; 178]
+    for i in 0..n + 1 { edges[i] = clamp_edge(edge_round(margin + i, factor), limit) }
+    edges
+}
+
+/// Calls `f` with the start and end of each run of dark modules in row `y`.
+@inline
+priv fn dark_runs(q: bqr.QrCode, y: u64, f: |u64, u64| -> ()) {
+    let start: u64 = 0
+    let dark: u64 = 0
+    for wi in 0..bqr.ROW_WORDS {
+        let word: u64 = q.row_word(y, wi)
+        // Set where a module differs from the one before it.
+        let turns: u64 = word ^ (word << 1 | dark)
+        while turns != 0 {
+            let x: u64 = wi * 64 + std.u64.trailing_zeros(turns)
+            if dark == 0 { start = x } else { f(start, x) }
+            dark ^= 1
+            turns &= turns - 1
         }
-        y += 1u64
     }
-    // bottom margin rows
-    py = clamp_edge(edge_round(margin + n, factor), height)
-    while py < height {
-        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), bg_row.view_of())
-        py += 1u64
+}
+
+priv fn pixel_lanes(c: Rgba) -> simd<u32, 8> {
+    std.simd.u32x8.splat(c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | c.a.to_u32() << 24)
+}
+
+/// Sets the pixels `from..to` of `row`, and up to seven behind them.
+@inline(always)
+priv fn spill_pixels(mut row: [u8], from: u64, to: u64, color: simd<u32, 8>) {
+    let at: u64 = from * 4
+    while at < to * 4 {
+        std.simd.u32x8.store(color, mut row, at)
+        at += 32
     }
+}
+
+// Renders a code of square modules in two straight colours.
+priv fn render_square(q: bqr.QrCode, margin: u64, d: Dims, bg: Rgba, fg: Rgba) -> Vec<u8> {
+    let n: u64 = q.size()
+    let row_bytes: u64 = d.width * 4
+    let light = pixel_lanes(bg)
+    let dark = pixel_lanes(fg)
+    let edges: [u64; 178] = module_edges(n, margin, d.factor, d.width)
+    let pixels: Vec<u8> = Vec.with_capacity(row_bytes * d.height)
+    // From left to right, each run covers what the one before it spilled.
+    let row: Vec<u8> = Vec.filled(row_bytes + 32, 0)
+    spill_pixels(mut row, 0, d.width, light)
+    for _ in 0..edges[0] { pixels.push_bytes(row.view_of()[0..row_bytes]) }
+    for y in 0..n {
+        if edges[y] == edges[y + 1] { continue }
+        let done: u64 = 0
+        dark_runs(q, y, { a, b =>
+            spill_pixels(mut row, done, edges[a], light)
+            spill_pixels(mut row, edges[a], edges[b], dark)
+            done = edges[b]
+        })
+        spill_pixels(mut row, done, d.width, light)
+        for _ in edges[y]..edges[y + 1] { pixels.push_bytes(row.view_of()[0..row_bytes]) }
+    }
+    spill_pixels(mut row, 0, d.width, light)
+    for _ in edges[n]..d.height { pixels.push_bytes(row.view_of()[0..row_bytes]) }
     pixels
 }
 
@@ -473,29 +491,30 @@ priv fn apply_square_layer_pixels(
 }
 
 priv fn fill_bg_pixels(width: u64, height: u64, bg: Premul) -> Vec<u8> {
-    let total: u64 = width * height * 4u64
-    let pixels: Vec<u8> = Vec.filled(total, 0u8)
-    let row: Vec<u8> = Vec.with_capacity(width * 4u64)
-    let i: u64 = 0u64
-    while i < width {
-        row.push_byte(bg.r)
-        row.push_byte(bg.g)
-        row.push_byte(bg.b)
-        row.push_byte(bg.a)
-        i += 1u64
+    let row_bytes: u64 = width * 4
+    let row: Vec<u8> = Vec.filled(row_bytes + 32, 0)
+    spill_pixels(mut row, 0, width, pixel_lanes(Rgba { r: bg.r, g: bg.g, b: bg.b, a: bg.a }))
+    let pixels: Vec<u8> = Vec.with_capacity(row_bytes * height)
+    for _ in 0..height { pixels.push_bytes(row.view_of()[0..row_bytes]) }
+    pixels
+}
+
+/// Draws the code and any picture in straight RGBA.
+priv fn render_straight(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer], bg: Premul, mut embed: EmbedState) -> Vec<u8> fails { Error } {
+    if uses_only_square(layers) && options.svg.image is .None {
+        // Every layer covers the same pixels, so there are two colours in the end.
+        let fg: Premul = bg
+        for layer in layers {
+            if layer.color is .Some(c) { fg = blend_cov(fg, premul_of(c), 255) }
+        }
+        return render_square(q, options.svg.margin, d, demultiply(bg), demultiply(fg))
     }
-    let py: u64 = 0u64
-    while py < height {
-        let _ = std.slice.copy_bytes(mut pixels.slice_mut(py * width * 4u64, (py + 1u64) * width * 4u64), row.view_of())
-        py += 1u64
-    }
+    let pixels: Vec<u8> = render_premult(q, options, d, layers, bg, mut embed)?
+    demultiply_in_place(mut pixels)
     pixels
 }
 
 priv fn render_premult(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer], bg: Premul, mut embed: EmbedState) -> Vec<u8> fails { Error } {
-    if uses_only_square(layers) && options.svg.image is .None {
-        return render_square(q, layers, options.svg.margin, d.factor, d.width, d.height, bg)
-    }
     let margin: u64 = options.svg.margin
     let factor: f32 = d.factor
     let width: u64 = d.width
@@ -563,8 +582,9 @@ priv fn render_premult(q: bqr.QrCode, options: Options, d: Dims, layers: [Layer]
 
 pub fn to_pixmap(q: bqr.QrCode, options: Options) -> Pixmap fails { Error } {
     let rep: PixmapReport = to_pixmap_report(q, options)?
-    rep.pixmap
+    move rep.pixmap
 }
+
 // True when the final image has exactly two solid colours and no alpha blending:
 // all layers are Square, and the last painted layer (if any) is opaque.
 priv fn palette_ready(layers: [Layer]) -> bool {
@@ -575,49 +595,48 @@ priv fn palette_ready(layers: [Layer]) -> bool {
     }
 }
 
-priv fn build_palette_bits(q: bqr.QrCode, margin: u64, factor: f32, width: u64, height: u64, has_fg: bool) -> Vec<u8> {
-    let row_bytes: u64 = (width + 7u64) / 8u64
-    let bits: Vec<u8> = Vec.filled(row_bytes * height, 0u8)
-    if !has_fg { return bits }
+// Packs the code's rows for a 1-bit image, dark modules set unless there is no
+// colour for them. Each row starts with PNG filter 0: these rows compress better
+// as they are than as differences.
+priv fn palette_rows(q: bqr.QrCode, margin: u64, d: Dims, has_fg: bool) -> RepeatedRows {
     let n: u64 = q.size()
-    let row: Vec<u8> = Vec.filled(row_bytes, 0u8)
-    let y: u64 = 0u64
-    while y < n {
-        let y0: u64 = clamp_edge(edge_round(y + margin, factor), height)
-        let y1: u64 = clamp_edge(edge_round(y + 1u64 + margin, factor), height)
-        if y1 > y0 {
-            std.slice.fill(mut row.view_of_mut(), 0u8)
-            let wi: u64 = 0u64
-            while wi < bqr.ROW_WORDS {
-                let bits: u64 = row_dark_bits(q, n, y, wi)
-                while bits != 0u64 {
-                    let x: u64 = wi * 64u64 + std.u64.trailing_zeros(bits)
-                    bits &= bits - 1u64
-                    let x0: u64 = clamp_edge(edge_round(x + margin, factor), width)
-                    let x1: u64 = clamp_edge(edge_round(x + 1u64 + margin, factor), width)
-                    let px: u64 = x0
-                    while px < x1 {
-                        let bi: u64 = px >> 3u64
-                        let bit: u8 = 1u8 << (7u64 - (px & 7u64)).to_u8()
-                        row[bi] = row[bi] | bit
-                        px += 1u64
-                    }
-                }
-                wi += 1u64
-            }
-            let rp: u64 = y0
-            while rp < y1 {
-                let at: u64 = rp * row_bytes
-                let _ = std.slice.copy_bytes(mut bits.slice_mut(at, at + row_bytes), row.view_of())
-                rp += 1u64
-            }
-        }
-        y += 1u64
+    let edges: [u64; 178] = module_edges(n, margin, d.factor, d.width)
+    let stride: u64 = (d.width + 7) / 8 + 1
+    let rows = RepeatedRows { bytes: Vec.filled((n + 2) * stride, 0), stride, counts: Vec.with_capacity(n + 2) }
+    if !has_fg {
+        rows.bytes.truncate(stride)
+        rows.counts.push(d.height)
+        return rows
     }
-    bits
+    if edges[0] > 0 { rows.counts.push(edges[0]) }
+    for y in 0..n {
+        if edges[y] == edges[y + 1] { continue }
+        let at: u64 = rows.counts.len() * stride + 1
+        dark_runs(q, y, { a, b => set_bits(mut rows.bytes.view_of_mut(), at, edges[a], edges[b]) })
+        rows.counts.push(edges[y + 1] - edges[y])
+    }
+    if edges[n] < d.height { rows.counts.push(d.height - edges[n]) }
+    rows.bytes.truncate(rows.counts.len() * stride)
+    rows
+}
+
+/// Sets bits `from..to` counted from the top bit of byte `at`.
+priv fn set_bits(mut bytes: [u8], at: u64, from: u64, to: u64) {
+    if from >= to { return }
+    let i: u64 = at + (from >> 3)
+    let last: u64 = at + (to - 1 >> 3)
+    let head: u8 = 0xffu8 >> (from & 7).to_u8()
+    let tail: u8 = 0xffu8 << (7 - (to - 1 & 7)).to_u8()
+    if i == last {
+        bytes[i] |= head & tail
+        return
+    }
+    bytes[i] |= head
+    for k in i + 1..last { bytes[k] = 0xff }
+    bytes[last] |= tail
 }
 
 pub fn to_png(q: bqr.QrCode, options: Options) -> std.bytes.Bytes fails { Error } {
     let rep: PngReport = to_png_report(q, options)?
-    rep.png
+    move rep.png
 }

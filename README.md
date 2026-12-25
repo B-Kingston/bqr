@@ -16,9 +16,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added alone. Save an example below as `main.blood` and run its command.
@@ -71,14 +71,14 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 
 | | bqr |
 |---|---|
-| Encoding | 24 to 50 times faster |
-| Drawing SVG / PNG | 6 / 28 times faster |
-| Peak memory, large PNG | 4.2 MiB, fast_qr 10.9 MiB |
-| Smallest program | 160 kB, fast_qr 369 kB |
-| PNG files | 2.8 to 36 times smaller, same pixels |
+| Encoding | 22 to 46 times faster |
+| Drawing SVG / PNG | 5 / 40 times faster |
+| Peak memory, large PNG | 3.4 MiB, fast_qr 9.9 MiB |
+| Smallest program | 134 kB, fast_qr 361 kB |
+| PNG files | 2.8 to 43 times smaller, same pixels |
 | SVG files | identical |
 
-Measured with 0.1.0 on an Intel i5-10500T.
+Measured with 0.1.2 on an Intel i5-10500T.
 
 ## Options
 | Where | Option | Default | Meaning |

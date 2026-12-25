@@ -1,0 +1,51 @@
+namespace bqr.image
+
+// Plain codes: square modules in two colours. `to_png` and `to_pixmap` draw them the
+// same, but which picture or shape they get is only known at run time, so a program
+// that calls them holds every decoder and the SVG renderer: about 1.9 MB. These need
+// none of that.
+
+/// How a plain code looks. Colours are straight RGBA.
+@derive(Copy, Eq)
+pub struct PlainOptions {
+    /// Modules of quiet zone on each side.
+    pub margin: u64 = 4
+    pub dark: [u8; 4] = [0, 0, 0, 255]
+    pub light: [u8; 4] = [255, 255, 255, 255]
+    /// Bounds as in `Options`; one pixel a module when neither is given.
+    pub fit_width: Option<u64> = .None
+    pub fit_height: Option<u64> = .None
+}
+
+pub fn PlainOptions.default() -> PlainOptions { PlainOptions {} }
+
+pub fn PlainOptions.with_margin(o: PlainOptions, margin: u64) -> PlainOptions {
+    PlainOptions { margin, ..o }
+}
+
+pub fn PlainOptions.with_colors(o: PlainOptions, dark: [u8; 4], light: [u8; 4]) -> PlainOptions {
+    PlainOptions { dark, light, ..o }
+}
+
+pub fn PlainOptions.with_fit_width(o: PlainOptions, width: u64) -> PlainOptions {
+    PlainOptions { fit_width: .Some(width), ..o }
+}
+
+pub fn PlainOptions.with_fit_height(o: PlainOptions, height: u64) -> PlainOptions {
+    PlainOptions { fit_height: .Some(height), ..o }
+}
+
+priv fn rgba_of(c: [u8; 4]) -> Rgba { Rgba { r: c[0], g: c[1], b: c[2], a: c[3] } }
+
+/// The code as a PNG. Each colour, with its alpha, is written as it is given.
+pub fn plain_png(q: bqr.QrCode, options: PlainOptions) -> std.bytes.Bytes fails { Error } {
+    let d: Dims = fit_dims(q, options.margin, options.fit_width, options.fit_height)?
+    two_colour_png(q, options.margin, d, rgba_of(options.light), rgba_of(options.dark), true)
+}
+
+/// The code as straight RGBA pixels. Each colour, with its alpha, is set as it is given.
+pub fn plain_pixmap(q: bqr.QrCode, options: PlainOptions) -> Pixmap fails { Error } {
+    let d: Dims = fit_dims(q, options.margin, options.fit_width, options.fit_height)?
+    let pixels: Vec<u8> = render_square(q, options.margin, d, rgba_of(options.light), rgba_of(options.dark))
+    Pixmap { width: d.width, height: d.height, pixels }
+}

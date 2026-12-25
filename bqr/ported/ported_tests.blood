@@ -89,7 +89,7 @@ priv fn pq_make_placed(version: Version, codewords: [u8]) -> Bits {
 }
 
 priv fn pq_rs(data: [u8], di: u64, ecc_len: u64) -> [u8; 32] {
-    let r = std.simd.u8x32.to_array(rs_block(data, di))
+    let r = std.simd.u8x32.to_array(rs_block_at(data, di))
     let out: [u8; 32] = [0; 32]
     for i in 0..ecc_len { out[i] = r[i] }
     out

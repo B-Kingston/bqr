@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2] - 2026-12-25
+
+- `bqr.image.plain_png` and `plain_pixmap` draw square modules in two colours without bringing the picture decoders into the program.
+- Drawing square modules to a pixmap or PNG is faster, most of all at several pixels a module.
+- Two-colour PNG files have new bytes and are usually smaller; pixels are the same.
+- The encoder adds about 26 KB less to a program. Encoding a version 1 code takes about 3% longer; large codes take the same time.
+
 ## [0.1.1] - 2026-12-25
 
 - Removed the comparison and benchmark tools; the repository holds only Blood code. The library is unchanged.

@@ -634,8 +634,7 @@ pub fn to_pixmap_report(q: bqr.QrCode, options: Options) -> PixmapReport fails {
         .None => Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 },
     }
     let embed: EmbedState = EmbedState {}
-    let px: Vec<u8> = render_premult(q, options, d, layers.view_of(), bg, mut embed)?
-    demultiply_in_place(mut px)
+    let px: Vec<u8> = render_straight(q, options, d, layers.view_of(), bg, mut embed)?
     PixmapReport {
         pixmap: Pixmap { width: d.width, height: d.height, pixels: move px },
         notices: move embed.notices,
@@ -658,21 +657,13 @@ pub fn to_png_report(q: bqr.QrCode, options: Options) -> PngReport fails { Error
             .None => bg_out,
         }
         let has_fg: bool = last_painted(layers.view_of()).is_some()
-        let bits: Vec<u8> = build_palette_bits(q, options.svg.margin, d.factor, d.width, d.height, has_fg)
-        let row_bytes: u64 = (d.width + 7u64) / 8u64
-        let palette: [u8; 6] = [bg_out.r, bg_out.g, bg_out.b, fg_out.r, fg_out.g, fg_out.b]
-        if bg_out.a == 255u8 && fg_out.a == 255u8 {
-            return PngReport { png: encode_indexed(d.width, d.height, bits.view_of(), row_bytes, palette, b""), notices: move embed.notices }
-        }
-        let trns: [u8; 2] = [bg_out.a, fg_out.a]
-        return PngReport { png: encode_indexed(d.width, d.height, bits.view_of(), row_bytes, palette, trns), notices: move embed.notices }
+        return PngReport { png: two_colour_png(q, options.svg.margin, d, bg_out, fg_out, has_fg), notices: move embed.notices }
     }
     let bg: Premul = match bg_col {
         .Some(c) => premul_of(c),
         .None => Premul { r: 0u8, g: 0u8, b: 0u8, a: 0u8 },
     }
-    let px: Vec<u8> = render_premult(q, options, d, layers.view_of(), bg, mut embed)?
-    demultiply_in_place(mut px)
+    let px: Vec<u8> = render_straight(q, options, d, layers.view_of(), bg, mut embed)?
     PngReport {
         png: encode_rgba(move px, d.width, d.height),
         notices: move embed.notices,

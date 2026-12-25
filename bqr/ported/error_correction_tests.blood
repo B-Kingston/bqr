@@ -33,7 +33,7 @@ priv fn pq_ec_remainder(from: [u8], by_exp: [u8]) -> Vec<u8> {
 }
 
 priv fn pq_ec_assert_rs(name: str, input: [u8], di: u64, want: [u8]) {
-    let got = std.simd.u8x32.to_array(rs_block(input, di))
+    let got = std.simd.u8x32.to_array(rs_block_at(input, di))
     for i in 0..want.len() { assert got[i] == want[i] }
 }
 

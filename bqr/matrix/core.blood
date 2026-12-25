@@ -44,7 +44,7 @@ priv fn draw_patterns(mut out: [u64], vi: u64, n: u64) {
         for k in 0..count {
             if align_drawn(j, k, count) {
                 for i in 0..5 {
-                    or_bits(mut out, ALIGN_CENTERS[off + j] - 2 + i, ALIGN_CENTERS[off + k] - 2, ALIGN_LINES[i])
+                    or_bits(mut out, ALIGN_CENTERS[off + j].to_u64() - 2 + i, ALIGN_CENTERS[off + k].to_u64() - 2, ALIGN_LINES[i])
                 }
             }
         }
@@ -81,7 +81,7 @@ priv fn draw_data_area(mut area: [u64], vi: u64, n: u64) {
         for k in 0..count {
             if align_drawn(j, k, count) {
                 for i in 0..5 {
-                    clear_bits(mut area, ALIGN_CENTERS[off + j] - 2 + i, ALIGN_CENTERS[off + k] - 2, 0x1f)
+                    clear_bits(mut area, ALIGN_CENTERS[off + j].to_u64() - 2 + i, ALIGN_CENTERS[off + k].to_u64() - 2, 0x1f)
                 }
             }
         }
@@ -300,12 +300,28 @@ priv fn lines_down(v: simd<u32, 8>, bytes: u32) -> simd<u32, 8> {
     from_byte_lanes(std.simd.u8x32.alignr(std.simd.u8x32.splat(0), to_byte_lanes(v), bytes))
 }
 
+/// Row `line` of mask `mi`, over all 192 bits of its words.
+@inline
+priv fn mask_row(mi: u64, line: u64) -> [u64; 3] {
+    let p: u64 = ROW_PATTERNS[line % 12][mi].to_u64()
+    // Five copies of the 12 modules, and the start of a sixth. Words begin at
+    // modules 64 and 128, which are 4 and 8 into the pattern.
+    let copies: u64 = 0x1001_0010_0100_1001
+    [
+        std.u64.wrapping_mul(p, copies),
+        std.u64.wrapping_mul((p >> 4 | p << 8) & 0xfff, copies),
+        std.u64.wrapping_mul((p >> 8 | p << 4) & 0xfff, copies),
+    ]
+}
+
 /// Applies mask `mi` and its format information to the rows in `out`.
 priv fn apply_mask(mut out: [u64], area: [u64], ei: u64, mi: u64, n: u64) {
+    let rows: [[u64; 3]; 12] = [[0; 3]; 12]
+    for line in 0..12 { rows[line] = mask_row(mi, line) }
     let m: u64 = 0
     for y in 0..n {
         for w in 0..3 {
-            out[y * 3 + w] ^= MASK_ROWS[mi][m][w] & area[y * 3 + w]
+            out[y * 3 + w] ^= rows[m][w] & area[y * 3 + w]
         }
         m = if m == 11 { 0 } else { m + 1 }
     }

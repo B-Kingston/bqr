@@ -28,27 +28,34 @@ priv fn mask_flips(mi: u64, x: u64, y: u64) -> bool {
     }
 }
 
-/// Mask patterns by `[(first bit) % 12][line % 12][mask]`, 32 modules each. Every
-/// pattern repeats after 12 modules both ways. `flip` swaps rows and columns.
-priv fn build_mask_lanes(flip: bool) -> [[[u32; 8]; 12]; 12] {
-    let t: [[[u32; 8]; 12]; 12] = [[[0; 8]; 12]; 12]
-    for phase in 0..12 {
-        for line in 0..12 {
-            for mi in 0..8 {
-                let v: u32 = 0
-                for i in 0..32 {
-                    let on: bool = if flip { mask_flips(mi, line, phase + i) } else { mask_flips(mi, phase + i, line) }
-                    if on { v |= 1u32 << i.to_u32() }
-                }
-                t[phase][line][mi] = v
+/// Mask patterns by `[line % 12][mask]`, modules 0 to 11. Every pattern repeats
+/// after 12 modules both ways. `flip` swaps rows and columns.
+priv fn build_mask_patterns(flip: bool) -> [[u32; 8]; 12] {
+    let t: [[u32; 8]; 12] = [[0; 8]; 12]
+    for line in 0..12 {
+        for mi in 0..8 {
+            for i in 0..12 {
+                let on: bool = if flip { mask_flips(mi, line, i) } else { mask_flips(mi, i, line) }
+                if on { t[line][mi] |= 1u32 << i.to_u32() }
             }
         }
     }
     t
 }
 
-priv const ROW_LANES: [[[u32; 8]; 12]; 12] = build_mask_lanes(false)
-priv const COL_LANES: [[[u32; 8]; 12]; 12] = build_mask_lanes(true)
+priv const ROW_PATTERNS: [[u32; 8]; 12] = build_mask_patterns(false)
+priv const COL_PATTERNS: [[u32; 8]; 12] = build_mask_patterns(true)
+
+/// Sets `lanes` to 32 modules of each pattern from module `at`, by `line % 12`.
+@inline
+priv fn mask_lanes(patterns: [[u32; 8]; 12], at: u64, mut lanes: [simd<u32, 8>; 12]) {
+    let down: u32 = (at % 12).to_u32()
+    for line in 0..12 {
+        let p = std.simd.u32x8.from_array(patterns[line])
+        let turned = ((p >> splat(down)) | (p << splat(12 - down))) & splat(0xfff)
+        lanes[line] = turned | (turned << splat(12)) | (turned << splat(24))
+    }
+}
 
 /// Format information of the eight masks at one level, as it lies along column 8
 /// (`down`) and row 8 (`across`): the nine modules from the start, and the ones
@@ -130,13 +137,13 @@ priv fn window_bits(bits: [u64], line: u64, at: u64) -> u32 {
 /// Lays out one chunk of the masked symbol with format information in `lines`.
 @inline(always)
 priv fn fill_lines(mut lines: [simd<u32, 8>], src: [u64], area: [u64], n: u64, at: u64,
-    masks: [[u32; 8]; 12], side_lo: [u32; 8], side_hi: [u32; 8], side_from: u64,
+    masks: [simd<u32, 8>; 12], side_lo: [u32; 8], side_hi: [u32; 8], side_from: u64,
     line_lo: [u32; 8], line_hi: [u32; 8], line_from: u64) {
     let y: u64 = 0
     let m: u64 = 0
     while y < n {
         let data: u32 = window_bits(area, y, at)
-        lines[PAD_LINES + y] = splat(window_bits(src, y, at)) ^ (std.simd.u32x8.from_array(masks[m]) & splat(data))
+        lines[PAD_LINES + y] = splat(window_bits(src, y, at)) ^ (masks[m] & splat(data))
         m = if m == 11 { 0 } else { m + 1 }
         y += 1
     }
@@ -243,14 +250,16 @@ priv fn score_lines(lines: [simd<u32, 8>], n: u64, at: u64, whole: bool, mut sum
 priv fn score_parts(src: [u64], trans: [u64], area: [u64], mut lines: [simd<u32, 8>], ei: u64, n: u64) -> ScoreParts {
     let zero = splat(0)
     let sum = ScoreParts { runs: zero, finders: zero, squares: zero, dark: zero }
+    let masks: [simd<u32, 8>; 12] = [zero; 12]
     let at: u64 = 0
     while at < n {
-        let phase: u64 = at % 12
-        fill_lines(mut lines, src, area, n, at, ROW_LANES[phase],
+        mask_lanes(ROW_PATTERNS, at, mut masks)
+        fill_lines(mut lines, src, area, n, at, masks,
             FORMAT_LANES[ei].down_lo, FORMAT_LANES[ei].down_hi, n - 7,
             FORMAT_LANES[ei].across_lo, FORMAT_LANES[ei].across_hi, n - 8)
         score_lines(lines, n, at, true, mut sum)
-        fill_lines(mut lines, trans, area, n, at, COL_LANES[phase],
+        mask_lanes(COL_PATTERNS, at, mut masks)
+        fill_lines(mut lines, trans, area, n, at, masks,
             FORMAT_LANES[ei].across_lo, FORMAT_LANES[ei].across_hi, n - 8,
             FORMAT_LANES[ei].down_lo, FORMAT_LANES[ei].down_hi, n - 7)
         score_lines(lines, n, at, false, mut sum)
@@ -269,7 +278,7 @@ priv fn mask_scores(src: [u64], trans: [u64], area: [u64], mut lines: [simd<u32,
     let scores: [u64; 8] = [0; 8]
     for mi in 0..8 {
         scores[mi] = runs[mi].to_u64() + finders[mi].to_u64() * 40 + squares[mi].to_u64() * 3
-            + PERCENT_PENALTY[dark[mi].to_u64() * 100 / (n * n)]
+            + PERCENT_PENALTY[dark[mi].to_u64() * 100 / (n * n)].to_u64()
     }
     scores
 }

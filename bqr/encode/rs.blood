@@ -47,32 +47,43 @@ priv fn generator_poly(deg: u64) -> [u8; 32] {
     p
 }
 
-// The rows hold products by nibble: 16.6 KB for all degrees, 1.3 KB for one. Rows
-// for all 256 bytes took 104 KB, 8 KB a degree. Replacing them, whole codes went
-// from 7.6k to 7.0k cycles for a short URL, stayed at 63k for
-// `v25` and went from 137k to 134k for `v40`. Without anything in the caches
-// (`payload-cold`), where every data byte could miss, from 15.0 to 11.5 us.
-
-/// Multiples of each generator polynomial (without its leading 1) by the 16 low
-/// nibbles, then by the 16 high ones: 32 rows of 40 bytes a degree. The zeros after
-/// a row let a load start up to 7 bytes in, which shifts the row. The table is flat
-/// because Blood 0.0.22 copies a row of a nested one to the stack before a load.
-priv fn build_rs_rows() -> [u8; 16640] {
-    let table: [u8; 16640] = [0; 16640]
+/// The generator polynomials without their leading 1, by index of `ECC_DEGREES`.
+priv fn build_generators() -> [[u8; 32]; 13] {
+    let t: [[u8; 32]; 13] = [[0; 32]; 13]
     for di in 0..13 {
-        let deg: u64 = ECC_DEGREES[di].to_u64()
-        let gen: [u8; 32] = generator_poly(deg)
-        for f in 0..16 {
-            for j in 0..deg {
-                table[(di * 32 + f) * 40 + j] = gf_mul(gen[j + 1], f.to_u8())
-                table[(di * 32 + 16 + f) * 40 + j] = gf_mul(gen[j + 1], (f * 16).to_u8())
-            }
-        }
+        let gen: [u8; 32] = generator_poly(ECC_DEGREES[di].to_u64())
+        for j in 0..ECC_DEGREES[di].to_u64() { t[di][j] = gen[j + 1] }
     }
-    table
+    t
 }
 
-priv const RS_ROWS: [u8; 16640] = build_rs_rows()
+priv const GENERATORS: [[u8; 32]; 13] = build_generators()
+
+/// Each byte times two.
+@inline(always)
+priv fn gf_double(v: simd<u8, 32>) -> simd<u8, 32> {
+    let high = std.simd.u8x32.wrapping_sub(std.simd.u8x32.splat(0), v >> std.simd.u8x32.splat(7))
+    std.simd.u8x32.wrapping_add(v, v) ^ (high & std.simd.u8x32.splat(0x1d))
+}
+
+/// Multiples of generator `di` by the 16 low nibbles, then by the 16 high ones: 32
+/// rows of 40 bytes. The zeros after a row let a load start up to 7 bytes in, which
+/// shifts the row. Made for each code: the rows of all 13 generators would add 16 KB
+/// to every program. With the mask patterns, which are also expanded for each code,
+/// this costs a version 1 code about 60 ns of 1.7 us.
+priv fn build_rs_rows(di: u64, mut rows: [u8; 1280]) {
+    let power = std.simd.u8x32.from_array(GENERATORS[di])
+    for half in 0..2 {
+        for bit in 0..4 {
+            // Rows below this bit are done: the ones with it are those plus its own.
+            for f in 0..1u64 << bit {
+                let sum = power ^ std.simd.u8x32.load(rows, (half * 16 + f) * 40)
+                std.simd.u8x32.store(sum, mut rows, (half * 16 + (1u64 << bit) + f) * 40)
+            }
+            power = gf_double(power)
+        }
+    }
+}
 
 /// A division in progress: the remainder still missing the rows of this word's
 /// quotient bytes, and the bytes those quotients come from.
@@ -96,11 +107,11 @@ priv fn rs_start(rem: simd<u8, 32>, word: u64) -> RsStep {
 /// remainder bytes, so they come from one register while the full rows add up
 /// beside it. Shifting the whole remainder every byte would be the slowest link.
 @inline(always)
-priv fn rs_take(mut s: RsStep, j: u64, di: u64) {
-    let low: u64 = (di * 32 + (s.head & 15)) * 40
-    let high: u64 = (di * 32 + 16 + ((s.head >> 4) & 15)) * 40
-    s.head = (s.head >> 8) ^ std.bytes.load_u64_le(RS_ROWS, low) ^ std.bytes.load_u64_le(RS_ROWS, high)
-    s.sum = s.sum ^ std.simd.u8x32.load(RS_ROWS, low + 7 - j) ^ std.simd.u8x32.load(RS_ROWS, high + 7 - j)
+priv fn rs_take(mut s: RsStep, j: u64, rows: [u8; 1280]) {
+    let low: u64 = (s.head & 15) * 40
+    let high: u64 = (16 + ((s.head >> 4) & 15)) * 40
+    s.head = (s.head >> 8) ^ std.bytes.load_u64_le(rows, low) ^ std.bytes.load_u64_le(rows, high)
+    s.sum = s.sum ^ std.simd.u8x32.load(rows, low + 7 - j) ^ std.simd.u8x32.load(rows, high + 7 - j)
 }
 
 /// The first `len % 8` bytes of a block as if zeros came before them, which
@@ -114,14 +125,13 @@ priv fn rs_first(block: [u8]) -> u64 {
     word
 }
 
-/// Error correction bytes of `block` for the generator with index `di`, zeros
-/// after the last one.
-priv fn rs_block(block: [u8], di: u64) -> simd<u8, 32> {
-    assert di < 13
+/// Error correction bytes of `block` for the generator `rows` are from, zeros after
+/// the last one.
+priv fn rs_block(block: [u8], rows: [u8; 1280]) -> simd<u8, 32> {
     let at: u64 = block.len() % 8
     let s = rs_start(std.simd.u8x32.splat(0), rs_first(block))
     loop {
-        for j in 0..8 { rs_take(mut s, j, di) }
+        for j in 0..8 { rs_take(mut s, j, rows) }
         if at + 8 > block.len() { return s.sum }
         s = rs_start(s.sum, std.bytes.load_u64_le(block, at))
         at += 8
@@ -130,16 +140,16 @@ priv fn rs_block(block: [u8], di: u64) -> simd<u8, 32> {
 
 /// Two blocks of the same size byte by byte in turn, so the processor works on
 /// one while the other waits for its table loads.
-priv fn rs_two(a: [u8], b: [u8], di: u64) -> (simd<u8, 32>, simd<u8, 32>) {
-    assert di < 13 && a.len() == b.len()
+priv fn rs_two(a: [u8], b: [u8], rows: [u8; 1280]) -> (simd<u8, 32>, simd<u8, 32>) {
+    assert a.len() == b.len()
     let at: u64 = a.len() % 8
     let zero = std.simd.u8x32.splat(0)
     let s = rs_start(zero, rs_first(a))
     let t = rs_start(zero, rs_first(b))
     loop {
         for j in 0..8 {
-            rs_take(mut s, j, di)
-            rs_take(mut t, j, di)
+            rs_take(mut s, j, rows)
+            rs_take(mut t, j, rows)
         }
         if at + 8 > a.len() { return (s.sum, t.sum) }
         s = rs_start(s.sum, std.bytes.load_u64_le(a, at))
@@ -163,8 +173,8 @@ priv const NIBBLE_BITS: [[u8; 32]; 4] = build_nibble_bits()
 /// the interleaved `out`. The first `short` rows have a byte of every block; one
 /// more row may hold a byte of each block from `first_long`. Stores run past their
 /// row, so `out` needs 32 bytes to spare.
-priv fn rs_lanes(mut out: [u8], blocks: u64, short: u64, first_long: u64, data_len: u64, ecc_len: u64, di: u64) {
-    assert di < 13 && ecc_len <= 30
+priv fn rs_lanes(mut out: [u8], blocks: u64, short: u64, first_long: u64, data_len: u64, ecc_len: u64, products: [u8; 1280]) {
+    assert ecc_len <= 30
     let zero = std.simd.u8x32.splat(0)
     let nibble = std.simd.u8x32.splat(15)
     // Lookup tables by coefficient: its products with each low and high nibble.
@@ -173,10 +183,10 @@ priv fn rs_lanes(mut out: [u8], blocks: u64, short: u64, first_long: u64, data_l
     let high: [simd<u8, 32>; 30] = [zero; 30]
     for bit in 0..4 {
         let has_bit = std.simd.u8x32.from_array(NIBBLE_BITS[bit])
-        let row: u64 = (di * 32 + (1u64 << bit)) * 40
+        let row: u64 = (1u64 << bit) * 40
         for k in 0..ecc_len {
-            low[k] = low[k] ^ (std.simd.u8x32.splat(RS_ROWS[row + k]) & has_bit)
-            high[k] = high[k] ^ (std.simd.u8x32.splat(RS_ROWS[row + 16 * 40 + k]) & has_bit)
+            low[k] = low[k] ^ (std.simd.u8x32.splat(products[row + k]) & has_bit)
+            high[k] = high[k] ^ (std.simd.u8x32.splat(products[row + 16 * 40 + k]) & has_bit)
         }
     }
 

@@ -1,0 +1,544 @@
+namespace bqr.image
+
+// Zlib compression of pictures whose rows repeat, as every scaled QR code's do.
+// Each distinct row is kept and searched once; its repeats are written as copies
+// of the row above. A general compressor has to find those copies again byte by
+// byte, and spends most of its time there. It does better on small pictures without
+// repeats, so `zlib_rows` leaves those to `std.compress.deflate`.
+
+/// The distinct rows of a picture in order, each `stride` bytes with its PNG
+/// filter byte first, and how often each occurs in a row (at least once).
+priv struct RepeatedRows {
+    bytes: Vec<u8>
+    stride: u64
+    counts: Vec<u64>
+}
+
+priv const LITERALS: u64 = 286
+priv const DISTANCES: u64 = 30
+priv const END_OF_BLOCK: u64 = 256
+priv const MAX_MATCH: u64 = 258
+priv const MAX_DISTANCE: u64 = 32768
+/// Order in which a block header stores the lengths of the code length codes.
+priv const HEADER_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// Symbol, count of extra bits and their value for a match length.
+@inline
+priv fn length_symbol(len: u64) -> (u64, u64, u64) {
+    let x: u64 = len - 3
+    if x < 8 { return (257 + x, 0, 0) }
+    if x == 255 { return (285, 0, 0) }
+    let extra: u64 = 61 - std.u64.leading_zeros(x)
+    (257 + 4 * extra + (x >> extra), extra, x & ((1u64 << extra) - 1))
+}
+
+/// Symbol, count of extra bits and their value for a match distance.
+@inline
+priv fn distance_symbol(dist: u64) -> (u64, u64, u64) {
+    let x: u64 = dist - 1
+    if x < 4 { return (x, 0, 0) }
+    let extra: u64 = 62 - std.u64.leading_zeros(x)
+    (2 * extra + (x >> extra), extra, x & ((1u64 << extra) - 1))
+}
+
+/// Huffman code lengths of at most `limit` bits for the symbols that occur.
+/// A single symbol gets one bit.
+priv fn code_lengths(freq: [u32], limit: u64, mut lens: [u8]) {
+    let leaves: [u64; 286] = [0; 286]
+    let n: u64 = 0
+    for i in 0..freq.len() {
+        lens[i] = 0
+        if freq[i] > 0 {
+            leaves[n] = freq[i].to_u64() << 16 | i
+            n += 1
+        }
+    }
+    if n == 0 { return }
+    std.slice.sort_u64(mut leaves[0..n])
+    if n == 1 {
+        lens[leaves[0] & 0xffff] = 1
+        return
+    }
+    loop {
+        // Leaves in order, then the inner nodes, which come out in order too.
+        let weight: [u32; 572] = [0; 572]
+        // A node's parent, then its depth: parents come later, so they are done first.
+        let parent: [u16; 572] = [0; 572]
+        for i in 0..n { weight[i] = (leaves[i] >> 16).to_u32() }
+        let leaf: u64 = 0
+        let inner: u64 = n
+        for node in n..2 * n - 1 {
+            for _ in 0..2 {
+                let from: u64 = inner
+                if leaf < n && (inner == node || weight[leaf] <= weight[inner]) {
+                    from = leaf
+                    leaf += 1
+                } else {
+                    inner += 1
+                }
+                weight[node] += weight[from]
+                parent[from] = node.to_u16()
+            }
+        }
+        let deepest: u16 = 0
+        let i: u64 = 2 * n - 2
+        while i > 0 {
+            i -= 1
+            parent[i] = parent[parent[i].to_u64()] + 1
+            if parent[i] > deepest { deepest = parent[i] }
+        }
+        if deepest.to_u64() <= limit {
+            for k in 0..n { lens[leaves[k] & 0xffff] = parent[k].to_u8() }
+            return
+        }
+        // Too deep: flatter weights, in the same order, give a flatter tree.
+        for k in 0..n { leaves[k] = (leaves[k] >> 17) + 1 << 16 | (leaves[k] & 0xffff) }
+    }
+}
+
+/// Canonical codes for `lens`, turned over because deflate sends them from the top bit.
+priv fn assign_codes(lens: [u8], mut codes: [u16]) {
+    let count: [u32; 16] = [0; 16]
+    for len in lens { count[len.to_u64()] += 1 }
+    let next: [u32; 16] = [0; 16]
+    count[0] = 0
+    for len in 1..16 { next[len] = next[len - 1] + count[len - 1] << 1 }
+    for i in 0..lens.len() {
+        let len: u32 = lens[i].to_u32()
+        if len > 0 {
+            codes[i] = (std.u32.reverse_bits(next[len.to_u64()]) >> (32 - len)).to_u16()
+            next[len.to_u64()] += 1
+        }
+    }
+}
+
+/// Writes bits lowest first. `out` needs 8 bytes to spare after the last one.
+@derive(Copy)
+priv struct BitSink {
+    acc: u64
+    held: u64
+    pos: u64
+}
+
+/// Appends the low `n` bits of `bits`; `n` is at most 56 and the rest are zero.
+@inline(always)
+priv fn put_bits(mut s: BitSink, mut out: [u8], bits: u64, n: u64) {
+    s.acc |= bits << s.held
+    s.held += n
+    std.bytes.store_u64_le_slice(mut out, s.pos, s.acc)
+    let whole: u64 = s.held >> 3
+    s.pos += whole
+    s.acc = if whole == 8 { 0 } else { s.acc >> (whole * 8) }
+    s.held &= 7
+}
+
+/// What the parser takes a literal, a length and a distance to cost, in bits.
+/// `literals[i]` is the cost of all bytes before byte `i`.
+priv struct Costs {
+    literals: Vec<u32>
+    lengths: [u8; 29]
+    distances: [u8; 30]
+}
+
+priv fn literal_costs(bytes: [u8], lens: [u8]) -> Vec<u32> {
+    let sums: Vec<u32> = Vec.with_capacity(bytes.len() + 1)
+    let sum: u32 = 0
+    sums.push(0)
+    for b in bytes {
+        let len: u8 = lens[b.to_u64()]
+        sum += if len == 0 { 15 } else { len.to_u32() }
+        sums.push(sum)
+    }
+    sums
+}
+
+/// Costs guessed from how often each byte occurs. The ones for matches are averages
+/// from codes of many sizes; a second pass with real costs saved about 0.1% more.
+priv fn guess_costs(bytes: [u8]) -> Costs {
+    let freq: [u32; 256] = [0; 256]
+    for b in bytes { freq[b.to_u64()] += 1 }
+    let lens: [u8; 256] = [0; 256]
+    code_lengths(freq, 15, mut lens)
+    Costs { literals: literal_costs(bytes, lens), lengths: [7; 29], distances: [5; 30] }
+}
+
+/// A copy of `len` bytes from `dist` back, and the bits it saves over literals.
+@derive(Copy)
+priv struct Match {
+    gain: u64 = 0
+    len: u64 = 0
+    dist: u64 = 0
+}
+
+/// The match finder. Places are asked about or added from the first to the last. A
+/// distance counts from the last copy of a row, the nearest one.
+priv struct Finder {
+    /// Last place with the same hash, of 4, of 10 and of 20 bytes, as `row << 32 | place + 1`:
+    /// the longer ones find the long matches that the nearest short one hides.
+    seen4: Vec<u64>
+    seen10: Vec<u64>
+    seen20: Vec<u64>
+    /// Takes a hash to an index of the tables.
+    shift: u64
+    /// Per row, what to add to a place in `bytes` for its place in the picture:
+    /// in the row's first copy and in its last.
+    first: Vec<u64>
+    last: Vec<u64>
+    /// Per row, where the bytes following its last copy stop matching `bytes`.
+    reach: Vec<u64>
+    /// The row of the current place and where that row ends.
+    row: u64
+    row_end: u64
+}
+
+priv fn Finder.new(rows: RepeatedRows) -> Finder {
+    let n: u64 = rows.counts.len()
+    let bits: u64 = if rows.bytes.len() <= 4096 { 9 } else { 12 }
+    let f = Finder {
+        seen4: Vec.filled(1u64 << bits, 0),
+        seen10: Vec.filled(1u64 << bits, 0),
+        seen20: Vec.filled(1u64 << bits, 0),
+        shift: 64 - bits,
+        first: Vec.with_capacity(n),
+        last: Vec.with_capacity(n),
+        reach: Vec.filled(n, n * rows.stride),
+        row: 0,
+        row_end: rows.stride,
+    }
+    let skipped: u64 = 0
+    for r in 0..n {
+        f.first.push(skipped)
+        skipped += (rows.counts[r] - 1) * rows.stride
+        f.last.push(skipped)
+    }
+    let r: u64 = n
+    while r > 1 {
+        r -= 1
+        f.reach[r - 1] = if rows.counts[r] == 1 { f.reach[r] } else { (r + 1) * rows.stride }
+    }
+    f
+}
+
+priv const HASH_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15
+
+/// Records place `p` and returns what the tables held for the bytes there.
+@inline
+priv fn Finder.add(mut f: Finder, rows: RepeatedRows, p: u64) -> [u64; 3] {
+    if p == f.row_end {
+        f.row += 1
+        f.row_end += rows.stride
+    }
+    if p + 20 > rows.bytes.len() { return [0; 3] }
+    let a: u64 = std.bytes.load_u64_le(rows.bytes, p)
+    let h4: u64 = std.u64.wrapping_mul(a << 32, HASH_FACTOR) >> f.shift
+    let mixed: u64 = std.u64.wrapping_mul(a, HASH_FACTOR) ^ std.bytes.load_u64_le(rows.bytes, p + 2)
+    mixed = std.u64.wrapping_mul(mixed ^ mixed >> 32, HASH_FACTOR)
+    let h10: u64 = mixed >> f.shift
+    mixed = std.u64.wrapping_mul(mixed ^ mixed >> 32 ^ std.bytes.load_u64_le(rows.bytes, p + 8), HASH_FACTOR)
+    mixed = std.u64.wrapping_mul(mixed ^ mixed >> 32 ^ std.bytes.load_u64_le(rows.bytes, p + 12), HASH_FACTOR)
+    let h20: u64 = mixed >> f.shift
+    let found: [u64; 3] = [f.seen4[h4], f.seen10[h10], f.seen20[h20]]
+    let entry: u64 = f.row << 32 | p + 1
+    f.seen4[h4] = entry
+    f.seen10[h10] = entry
+    f.seen20[h20] = entry
+    found
+}
+
+/// How many bytes from `a` and from `b`, a later place, are the same, up to `most`.
+@inline
+priv fn same_bytes(bytes: [u8], a: u64, b: u64, most: u64) -> u64 {
+    let n: u64 = 0
+    while n + 8 <= most {
+        let diff: u64 = std.bytes.load_u64_le(bytes, a + n) ^ std.bytes.load_u64_le(bytes, b + n)
+        if diff != 0 { return n + (std.u64.trailing_zeros(diff) >> 3) }
+        n += 8
+    }
+    while n < most && bytes[a + n] == bytes[b + n] { n += 1 }
+    n
+}
+
+/// Keeps the better of `best` and the match at `p` with place `from` in row `source`.
+@inline
+priv fn Finder.try_match(f: Finder, rows: RepeatedRows, costs: Costs, source: u64, from: u64, p: u64, end: u64, mut best: Match) {
+    let most: u64 = if end - p < MAX_MATCH { end - p } else { MAX_MATCH }
+    let offset: u64 = f.first[f.row]
+    if source < f.row {
+        offset = f.last[source]
+        if f.reach[source] - from < most { most = f.reach[source] - from }
+    }
+    let dist: u64 = p + f.first[f.row] - from - offset
+    if dist > MAX_DISTANCE { return }
+    let len: u64 = same_bytes(rows.bytes, from, p, most)
+    if len < 3 { return }
+    let literals: u64 = (costs.literals[p + len] - costs.literals[p]).to_u64()
+    if literals <= best.gain { return }
+    let (ls, le, _) = length_symbol(len)
+    let (ds, de, _) = distance_symbol(dist)
+    let cost: u64 = costs.lengths[ls - 257].to_u64() + le + costs.distances[ds].to_u64() + de
+    if literals > cost + best.gain { best = Match { gain: literals - cost, len, dist } }
+}
+
+/// The best match found for the bytes at `p`, none past `end`, and records `p`.
+@inline
+priv fn Finder.find(mut f: Finder, rows: RepeatedRows, costs: Costs, p: u64, end: u64) -> Match {
+    let best = Match {}
+    let found: [u64; 3] = f.add(rows, p)
+    if p + 4 > end { return best }
+    // Most places have no match, which their first bytes tell.
+    let here: u32 = std.bytes.load_u32_le(rows.bytes, p)
+    // A run of one byte is a copy from right before.
+    if p + rows.stride > f.row_end && std.bytes.load_u32_le(rows.bytes, p - 1) == here {
+        f.try_match(rows, costs, f.row, p - 1, p, end, mut best)
+    }
+    let tried: u64 = 0
+    for entry in found {
+        if entry == tried || entry == 0 { continue }
+        tried = entry
+        let from: u64 = (entry & 0xffff_ffff) - 1
+        if std.bytes.load_u32_le(rows.bytes, from) == here { f.try_match(rows, costs, entry >> 32, from, p, end, mut best) }
+    }
+    best
+}
+
+/// One deflate block: literals as they are, matches as `len << 16 | dist` with
+/// `dist` up to 32768, the code lengths and the size of all of it.
+priv struct Block {
+    tokens: Vec<u32>
+    literal_lens: [u8; 286]
+    distance_lens: [u8; 30]
+    /// Header symbols with their extra bits: `extra << 8 | symbol`.
+    header: Vec<u16>
+    header_lens: [u8; 19]
+    /// Bits of the whole block.
+    bits: u64
+}
+
+priv fn match_token(len: u64, dist: u64) -> u32 { (len << 16 | dist).to_u32() }
+
+/// Splits the picture into literals and matches.
+priv fn tokenize(rows: RepeatedRows, costs: Costs) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(rows.bytes.len() / 4 + 64)
+    let f = Finder.new(rows)
+    let n: u64 = rows.counts.len()
+    let p: u64 = 0
+    let next: u64 = 0
+    while next < n {
+        // Rows without repeats run on into the next one.
+        while next + 1 < n && rows.counts[next] == 1 { next += 1 }
+        next += 1
+        let end: u64 = next * rows.stride
+        let now: Match = f.find(rows, costs, p, end)
+        while p < end {
+            if now.len > 0 && now.len < 40 && p + 1 < end {
+                // A better match may start one byte later.
+                let later: Match = f.find(rows, costs, p + 1, end)
+                if later.gain > now.gain {
+                    out.push(rows.bytes[p].to_u32())
+                    p += 1
+                    now = later
+                    continue
+                }
+                for q in p + 2..p + now.len { let _ = f.add(rows, q) }
+            } else {
+                for q in p + 1..p + now.len { let _ = f.add(rows, q) }
+            }
+            if now.len > 0 {
+                out.push(match_token(now.len, now.dist))
+                p += now.len
+            } else {
+                out.push(rows.bytes[p].to_u32())
+                p += 1
+            }
+            if p < end { now = f.find(rows, costs, p, end) }
+        }
+        push_repeats(mut out, rows.bytes[end - rows.stride..end], (rows.counts[next - 1] - 1) * rows.stride)
+    }
+    out
+}
+
+/// `left` more bytes of repeats of `row`, a whole number of rows.
+priv fn push_repeats(mut out: Vec<u32>, row: [u8], left: u64) {
+    let rest: u64 = left
+    while rest > 0 {
+        if rest < 3 {
+            for i in row.len() - rest..row.len() { out.push(row[i].to_u32()) }
+            return
+        }
+        let len: u64 = if rest > MAX_MATCH { MAX_MATCH } else { rest }
+        // Two bytes or one left over could not be a match.
+        if rest - len == 1 || rest - len == 2 { len -= 3 }
+        out.push(match_token(len, row.len()))
+        rest -= len
+    }
+}
+
+/// Runs of code lengths as the header symbols 16 to 18.
+priv fn pack_lengths(lens: [u8], mut out: Vec<u16>) {
+    let i: u64 = 0
+    while i < lens.len() {
+        let len: u8 = lens[i]
+        let run: u64 = 1
+        while i + run < lens.len() && lens[i + run] == len { run += 1 }
+        i += run
+        if len > 0 {
+            out.push(len.to_u16())
+            run -= 1
+        }
+        while run >= 3 {
+            let most: u64 = if len > 0 { 6 } else { 138 }
+            let take: u64 = if run < most { run } else { most }
+            out.push(if len > 0 { (take - 3 << 8 | 16).to_u16() }
+                else if take < 11 { (take - 3 << 8 | 17).to_u16() }
+                else { (take - 11 << 8 | 18).to_u16() })
+            run -= take
+        }
+        for _ in 0..run { out.push(len.to_u16()) }
+    }
+}
+
+/// Extra bits after header symbol `s`.
+@inline
+priv fn header_extra(s: u64) -> u64 { if s == 16 { 2 } else if s == 17 { 3 } else if s == 18 { 7 } else { 0 } }
+
+/// How many of `lens` there are up to the last one in use, at least `least`.
+priv fn used_lengths(lens: [u8], least: u64) -> u64 {
+    let n: u64 = lens.len()
+    while n > least && lens[n - 1] == 0 { n -= 1 }
+    n
+}
+
+/// Header entries sent for the lengths of the code length codes.
+priv fn header_count(lens: [u8; 19]) -> u64 {
+    let n: u64 = 19
+    while n > 4 && lens[HEADER_ORDER[n - 1].to_u64()] == 0 { n -= 1 }
+    n
+}
+
+/// Parses a picture of at least one row and makes codes for it.
+priv fn plan_block(rows: RepeatedRows) -> Block {
+    let b = Block {
+        tokens: tokenize(rows, guess_costs(rows.bytes)),
+        literal_lens: [0; 286], distance_lens: [0; 30],
+        header: Vec.with_capacity(320), header_lens: [0; 19],
+        bits: 0,
+    }
+    let literals: [u32; 286] = [0; 286]
+    let distances: [u32; 30] = [0; 30]
+    let extra: u64 = 0
+    literals[END_OF_BLOCK] = 1
+    for t in b.tokens {
+        if t < 256 {
+            literals[t.to_u64()] += 1
+        } else {
+            let (ls, le, _) = length_symbol((t >> 16).to_u64())
+            let (ds, de, _) = distance_symbol((t & 0xffff).to_u64())
+            literals[ls] += 1
+            distances[ds] += 1
+            extra += le + de
+        }
+    }
+    code_lengths(literals, 15, mut b.literal_lens)
+    code_lengths(distances, 15, mut b.distance_lens)
+    // A block has at least one distance code.
+    if used_lengths(b.distance_lens, 0) == 0 { b.distance_lens[0] = 1 }
+
+    let lens: [u8; 316] = [0; 316]
+    let literal_count: u64 = used_lengths(b.literal_lens, 257)
+    let distance_count: u64 = used_lengths(b.distance_lens, 1)
+    for i in 0..literal_count { lens[i] = b.literal_lens[i] }
+    for i in 0..distance_count { lens[literal_count + i] = b.distance_lens[i] }
+    pack_lengths(lens[0..literal_count + distance_count], mut b.header)
+    let symbols: [u32; 19] = [0; 19]
+    for h in b.header { symbols[(h & 0xff).to_u64()] += 1 }
+    code_lengths(symbols, 7, mut b.header_lens)
+
+    b.bits = 17 + 3 * header_count(b.header_lens) + extra
+    for i in 0..19 { b.bits += symbols[i].to_u64() * (b.header_lens[i].to_u64() + header_extra(i)) }
+    for i in 0..LITERALS { b.bits += literals[i].to_u64() * b.literal_lens[i].to_u64() }
+    for i in 0..DISTANCES { b.bits += distances[i].to_u64() * b.distance_lens[i].to_u64() }
+    b
+}
+
+/// Writes the block to the front of `out`, which has 8 bytes to spare behind it.
+priv fn write_block(b: Block, mut out: [u8]) {
+    let s = BitSink { acc: 0, held: 0, pos: 0 }
+    // The last block, with its own codes.
+    put_bits(mut s, mut out, 5, 3)
+    let count: u64 = header_count(b.header_lens)
+    put_bits(mut s, mut out, used_lengths(b.literal_lens, 257) - 257, 5)
+    put_bits(mut s, mut out, used_lengths(b.distance_lens, 1) - 1, 5)
+    put_bits(mut s, mut out, count - 4, 4)
+    for i in 0..count { put_bits(mut s, mut out, b.header_lens[HEADER_ORDER[i].to_u64()].to_u64(), 3) }
+    let header_codes: [u16; 19] = [0; 19]
+    assign_codes(b.header_lens, mut header_codes)
+    for h in b.header {
+        let i: u64 = (h & 0xff).to_u64()
+        let len: u64 = b.header_lens[i].to_u64()
+        put_bits(mut s, mut out, header_codes[i].to_u64() | (h >> 8).to_u64() << len, len + header_extra(i))
+    }
+    let codes: [u16; 286] = [0; 286]
+    let distance_codes: [u16; 30] = [0; 30]
+    assign_codes(b.literal_lens, mut codes)
+    assign_codes(b.distance_lens, mut distance_codes)
+    for t in b.tokens {
+        if t < 256 {
+            put_bits(mut s, mut out, codes[t.to_u64()].to_u64(), b.literal_lens[t.to_u64()].to_u64())
+            continue
+        }
+        let (ls, le, lv) = length_symbol((t >> 16).to_u64())
+        let (ds, de, dv) = distance_symbol((t & 0xffff).to_u64())
+        let bits: u64 = codes[ls].to_u64()
+        let n: u64 = b.literal_lens[ls].to_u64()
+        bits |= lv << n
+        n += le
+        bits |= distance_codes[ds].to_u64() << n
+        n += b.distance_lens[ds].to_u64()
+        bits |= dv << n
+        put_bits(mut s, mut out, bits, n + de)
+    }
+    put_bits(mut s, mut out, codes[END_OF_BLOCK].to_u64(), b.literal_lens[END_OF_BLOCK].to_u64())
+}
+
+/// Adler-32 of the whole picture. A row is summed once: adding it to sums `a` and
+/// `b` adds its own `a` to one, and its own `b` and `stride` times `a` to the other.
+priv fn adler_rows(rows: RepeatedRows) -> u32 {
+    let a: u64 = 1
+    let b: u64 = 0
+    for r in 0..rows.counts.len() {
+        let own: u32 = std.compress.deflate.adler32_from(0, rows.bytes[r * rows.stride..(r + 1) * rows.stride])
+        for _ in 0..rows.counts[r] {
+            b = (b + a * rows.stride + (own >> 16).to_u64()) % 65521
+            a = (a + (own & 0xffff).to_u64()) % 65521
+        }
+    }
+    (b << 16 | a).to_u32()
+}
+
+/// Up to this size `std.compress.deflate` needs no heap; above it, 400 KB of tables
+/// to save about 2.5% on pictures without repeats.
+priv const SMALL_PICTURE: u64 = 1024
+
+/// Appends the picture to `out` as a zlib stream.
+priv fn zlib_rows(rows: RepeatedRows, mut out: Vec<u8>) {
+    let height: u64 = 0
+    for c in rows.counts { height += c }
+    if height < 2 * rows.counts.len() && height * rows.stride <= SMALL_PICTURE {
+        let all: Vec<u8> = Vec.with_capacity(height * rows.stride)
+        for r in 0..rows.counts.len() {
+            for _ in 0..rows.counts[r] { all.push_bytes(rows.bytes.view_of()[r * rows.stride..(r + 1) * rows.stride]) }
+        }
+        let _ = std.compress.deflate.deflate_zlib_level_into(all, 9, mut out)
+        return
+    }
+    let block = plan_block(rows)
+    let size: u64 = (block.bits + 7) / 8
+    // Room for the zlib header, the block with its spare bytes, and later chunks.
+    out.reserve_u8(size + 32)
+    out.push_bytes([0x78, 0xda])
+    let at: u64 = out.len()
+    out.resize_u8(at + size + 8, 0)
+    write_block(block, mut out.slice_mut(at, at + size + 8))
+    out.truncate(at + size)
+    out.push_u32_be(adler_rows(rows))
+}

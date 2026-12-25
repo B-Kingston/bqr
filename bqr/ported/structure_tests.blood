@@ -7,7 +7,9 @@ namespace bqr
 priv fn pq_structure_run(version: Version, ecl: Ecl, data: [u8], mut out: [u8; 3706]) -> u64 {
     let vi: u64 = version_index(version)
     let ei: u64 = ecl_index(ecl)
-    interleave_blocks(data, vi, ei, mut out)
+    let rows: [u8; 1280] = [0; 1280]
+    build_rs_rows(degree_index(ecc_len(vi, ei)), mut rows)
+    interleave_blocks(data, vi, ei, rows, mut out)
     total_codewords(vi)
 }
 

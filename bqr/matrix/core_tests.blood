@@ -70,12 +70,12 @@ priv fn slow_create(v: Version) -> Vec<u8> {
             let last: u64 = count - 1u64
             let iy: u64 = 0u64
             while iy < count {
-                let ay: u64 = ALIGN_CENTERS[off + iy]
+                let ay: u64 = ALIGN_CENTERS[off + iy].to_u64()
                 let ix: u64 = 0u64
                 while ix < count {
                     if !((iy == 0u64 && (ix == last || ix == 0u64))
                         || (iy == last && ix == 0u64)) {
-                        let ax: u64 = ALIGN_CENTERS[off + ix]
+                        let ax: u64 = ALIGN_CENTERS[off + ix].to_u64()
                         let y: u64 = ay - 2u64
                         let x: u64 = ax - 2u64
                         let o: u64 = 0u64
@@ -555,7 +555,7 @@ test "tables derive from independent formulas" {
     while mi < 8u64 {
         let y: u64 = 0u64
         while y < 177u64 {
-            let row: [u64; 3] = MASK_ROWS[mi][y % 12u64]
+            let row: [u64; 3] = mask_row(mi, y)
             let x: u64 = 0u64
             while x < 177u64 {
                 let tab: bool = ((row[x >> 6u64] >> (x & 63u64)) & 1u64) != 0u64
@@ -568,8 +568,12 @@ test "tables derive from independent formulas" {
         while line < 177u64 {
             let at: u64 = 0u64
             while at < 177u64 {
-                let rows: u32 = ROW_LANES[at % 12u64][line % 12u64][mi]
-                let cols: u32 = COL_LANES[at % 12u64][line % 12u64][mi]
+                let row_lanes: [simd<u32, 8>; 12] = [std.simd.u32x8.splat(0); 12]
+                let col_lanes: [simd<u32, 8>; 12] = row_lanes
+                mask_lanes(ROW_PATTERNS, at, mut row_lanes)
+                mask_lanes(COL_PATTERNS, at, mut col_lanes)
+                let rows: u32 = std.simd.u32x8.lane(row_lanes[line % 12u64], mi)
+                let cols: u32 = std.simd.u32x8.lane(col_lanes[line % 12u64], mi)
                 let i: u64 = 0u64
                 while i < 32u64 {
                     assert (((rows >> i.to_u32()) & 1u32) != 0u32) == mask_formula(mi, at + i, line)
@@ -602,10 +606,10 @@ test "tables derive from independent formulas" {
 
     let p: u64 = 0u64
     while p < 100u64 {
-        assert PERCENT_PENALTY[p] == percent_value(p)
+        assert PERCENT_PENALTY[p].to_u64() == percent_value(p)
         p += 1u64
     }
-    assert PERCENT_PENALTY[100] == 90u64 // all-dark matrix: 441 * 100 / (21 * 21) == 100
+    assert PERCENT_PENALTY[100].to_u64() == 90u64 // all-dark matrix: 441 * 100 / (21 * 21) == 100
 }
 
 test "bit helpers match bit-by-bit versions" {
@@ -722,7 +726,7 @@ test "forced masks, placement, masking and score parts match reference for all v
             assert std.simd.u32x8.lane(parts.runs, mi).to_u64() == slow_parts.0
             assert std.simd.u32x8.lane(parts.finders, mi).to_u64() == slow_parts.1
             assert std.simd.u32x8.lane(parts.squares, mi).to_u64() * 3u64 == slow_parts.2
-            assert PERCENT_PENALTY[std.simd.u32x8.lane(parts.dark, mi).to_u64() * 100u64 / (n * n)] == slow_parts.3
+            assert PERCENT_PENALTY[std.simd.u32x8.lane(parts.dark, mi).to_u64() * 100u64 / (n * n)].to_u64() == slow_parts.3
             let total: u64 = slow_parts.0 + slow_parts.1 * 40u64 + slow_parts.2 + slow_parts.3
             if total < best_score {
                 best_score = total
@@ -949,7 +953,7 @@ priv fn score_dark_percent(target: u64, expected_penalty: u64) {
     let lines2: [simd<u32, 8>; 191] = [splat(0); 191]
     let parts = score_parts(src, zero, zero, mut lines2, ei, n)
     assert std.simd.u32x8.lane(parts.dark, 0).to_u64() == target
-    assert PERCENT_PENALTY[target * 100u64 / (n * n)] == expected_penalty
+    assert PERCENT_PENALTY[target * 100u64 / (n * n)].to_u64() == expected_penalty
     let lines3: [simd<u32, 8>; 191] = [splat(0); 191]
     let scores = mask_scores(src, zero, zero, mut lines3, ei, n)
     let want: u64 = std.simd.u32x8.lane(parts.runs, 0).to_u64()

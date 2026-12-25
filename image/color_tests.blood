@@ -783,3 +783,16 @@ test "all 148 svgtypes named colors match the source table" {
     }
     assert parse_color_text("notacolor").is_none()
 }
+
+test "mod_360 is the remainder operator" {
+    let x: f64 = 1.0e-300
+    while x < 1.0e300 {
+        for y in [x, -x, x * 359.99999, x * 1.0000001] { assert mod_360(y) == y % 360.0 }
+        x *= 7.3
+    }
+    for y in [0.0f64, 359.99999999999994, 360.0, 360.00000000000006, 720.0, -360.0, -0.5, 1.7976931348623157e308] {
+        assert mod_360(y) == y % 360.0
+    }
+    let inf: f64 = 1.0e308 * 10.0
+    assert !mod_360(inf).is_finite()
+}

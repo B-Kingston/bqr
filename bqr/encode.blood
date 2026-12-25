@@ -77,12 +77,13 @@ priv fn codewords_into(input: [u8], mode: Mode, ecl: Ecl, version: Version, mut 
     let total_len: u64 = total_codewords(vi)
     let ecc_len: u64 = ecc_len(vi, ei)
     let cci: u64 = cci_bits(vi, mode)
-    let di: u64 = degree_index(ecc_len)
+    let rows: [u8; 1280] = [0; 1280]
+    build_rs_rows(degree_index(ecc_len), mut rows)
 
     let (g1c, g1s, g2c, g2s) = group_parts(vi, ei)
     if g1c + g2c == 1 {
         encode_data(input, mode, cci, data_len * 8, data_len, mut out)
-        std.simd.u8x32.store(rs_block(out[0..data_len], di), mut out, data_len)
+        std.simd.u8x32.store(rs_block(out[0..data_len], rows), mut out, data_len)
         return total_len
     }
 
@@ -91,21 +92,20 @@ priv fn codewords_into(input: [u8], mode: Mode, ecl: Ecl, version: Version, mut 
     if data_len <= 280 {
         let raw: [u8; 280] = [0; 280]
         encode_data(input, mode, cci, data_len * 8, data_len, mut raw)
-        interleave_blocks(raw[0..data_len], vi, ei, mut out)
+        interleave_blocks(raw[0..data_len], vi, ei, rows, mut out)
     } else {
         let raw: [u8; 2956] = [0; 2956]
         encode_data(input, mode, cci, data_len * 8, data_len, mut raw)
-        interleave_blocks(raw[0..data_len], vi, ei, mut out)
+        interleave_blocks(raw[0..data_len], vi, ei, rows, mut out)
     }
     total_len
 }
 
 /// Writes the blocks of `raw` and their error correction interleaved to `out`.
 @inline(never)
-priv fn interleave_blocks(raw: [u8], vi: u64, ei: u64, mut out: [u8]) {
+priv fn interleave_blocks(raw: [u8], vi: u64, ei: u64, rows: [u8; 1280], mut out: [u8]) {
     let data_len: u64 = raw.len()
     let ecc_len: u64 = ecc_len(vi, ei)
-    let di: u64 = degree_index(ecc_len)
     let (g1c, g1s, g2c, g2s) = group_parts(vi, ei)
     let blocks: u64 = g1c + g2c
     let short: u64 = if g1c == 0 { g2s } else { g1s }
@@ -118,7 +118,7 @@ priv fn interleave_blocks(raw: [u8], vi: u64, ei: u64, mut out: [u8]) {
     }
 
     if blocks >= LANES_FROM {
-        rs_lanes(mut out, blocks, short, g1c, data_len, ecc_len, di)
+        rs_lanes(mut out, blocks, short, g1c, data_len, ecc_len, rows)
         return
     }
     from = 0
@@ -127,13 +127,13 @@ priv fn interleave_blocks(raw: [u8], vi: u64, ei: u64, mut out: [u8]) {
         let size: u64 = if b < g1c { g1s } else { g2s }
         // Two blocks of one size go together.
         if b + 1 < blocks && b + 1 != g1c {
-            let (one, two) = rs_two(raw[from..from + size], raw[from + size..from + size * 2], di)
+            let (one, two) = rs_two(raw[from..from + size], raw[from + size..from + size * 2], rows)
             spread_codewords(std.simd.u8x32.to_array(one)[0..ecc_len], mut out, data_len + b, blocks)
             spread_codewords(std.simd.u8x32.to_array(two)[0..ecc_len], mut out, data_len + b + 1, blocks)
             from += size * 2
             b += 2
         } else {
-            let ecc = rs_block(raw[from..from + size], di)
+            let ecc = rs_block(raw[from..from + size], rows)
             spread_codewords(std.simd.u8x32.to_array(ecc)[0..ecc_len], mut out, data_len + b, blocks)
             from += size
             b += 1

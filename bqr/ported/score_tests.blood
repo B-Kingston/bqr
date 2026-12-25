@@ -30,7 +30,7 @@ priv fn pq_matrix_score(mat: [bool], n: u64) -> (u64, u64, u64, u64) {
     let squares = std.simd.u32x8.to_array(sum.squares)[0].to_u64() * 3u64
     let dark = std.simd.u32x8.to_array(sum.dark)[0].to_u64()
     let pct = dark * 100u64 / (n * n)
-    let dark_score = PERCENT_PENALTY[pct]
+    let dark_score = PERCENT_PENALTY[pct].to_u64()
     (runs, patterns, squares, dark_score)
 }
 

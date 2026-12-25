@@ -10,9 +10,9 @@ From an empty directory:
 ```sh
 blood new app
 cd app
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path bqr
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path image --name bqr.image
-blood pkg add github:B-Kingston/bqr@v0.1.1 --path io --name bqr.io --caps Env,Fs,Stdio
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path bqr
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path image --name bqr.image
+blood pkg add github:B-Kingston/bqr@v0.1.2 --path io --name bqr.io --caps Env,Fs,Stdio
 ```
 
 Each companion package fetches `bqr` from the same tag, so any one can be added
@@ -258,6 +258,22 @@ pub fn to_png(q: bqr.QrCode, options: Options) -> std.bytes.Bytes fails { Error 
 pub fn to_pixmap_report(q: bqr.QrCode, options: Options) -> PixmapReport fails { Error }
 pub fn to_png_report(q: bqr.QrCode, options: Options) -> PngReport fails { Error }
 
+// Square modules in two straight RGBA colours, and no decoder in the program
+pub struct PlainOptions {
+    pub margin: u64 = 4
+    pub dark: [u8; 4] = [0, 0, 0, 255]
+    pub light: [u8; 4] = [255, 255, 255, 255]
+    pub fit_width: Option<u64> = .None
+    pub fit_height: Option<u64> = .None
+}
+pub fn PlainOptions.default() -> PlainOptions
+pub fn PlainOptions.with_margin(o: PlainOptions, margin: u64) -> PlainOptions
+pub fn PlainOptions.with_colors(o: PlainOptions, dark: [u8; 4], light: [u8; 4]) -> PlainOptions
+pub fn PlainOptions.with_fit_width(o: PlainOptions, width: u64) -> PlainOptions
+pub fn PlainOptions.with_fit_height(o: PlainOptions, height: u64) -> PlainOptions
+pub fn plain_png(q: bqr.QrCode, options: PlainOptions) -> std.bytes.Bytes fails { Error }
+pub fn plain_pixmap(q: bqr.QrCode, options: PlainOptions) -> Pixmap fails { Error }
+
 pub enum Error { ZeroSize { width: u64, height: u64 },
                  TooLarge { width: u64, height: u64 },
                  UnsupportedShape,
@@ -275,9 +291,14 @@ pub enum ImageNotice { NotAPath, InvalidDataUri, InvalidBase64,
 
 Pixels are straight (non-premultiplied) RGBA8, row-major, four bytes per pixel;
 this differs from fast_qr's public premultiplied `Pixmap`. `to_png` uses a 1-bit
-indexed PNG for the two-colour square case, the `image` package's filtered
-RGB/RGBA PNG encoder for other images up to its raster limit (adaptive row
-filters chosen by sampling), and an unfiltered fallback for larger images.
+indexed PNG for the two-colour square case, compressed by `image/deflate.blood`
+(repeated rows become copies) or, up to 1 KB with few repeats, by
+`std.compress.deflate`; the `image` package's filtered RGB/RGBA PNG encoder for
+other images up to its raster limit (adaptive row filters chosen by sampling),
+and an unfiltered fallback for larger images.
+Without shapes or a logo, `plain_png` and `plain_pixmap` give the same output as
+`to_png` and `to_pixmap` for opaque colours. A program that calls only them is
+about 0.4 MB or less, not 1.9 MB, and uses less memory.
 Notices describe broken or skipped embedded pictures; they never cause failure.
 Data URIs and declared SVG decode in-package. Local paths need bytes in
 `Options.image_bytes` (use `bqr.io.read_image_file`); the rasterizer never opens
@@ -314,8 +335,8 @@ non-finite positions, huge sizes and overflowing image transforms.
 - `Color` stores its text privately; use `Color.text` or `Color.to_str`.
 - `bqr.image` returns straight RGBA8 `Pixmap`; fast_qr exposes premultiplied
   pixels. `MAX_PIXELS`, `MAX_MODULE_SIDE`, `MAX_IMAGE_BYTES`, `MAX_IMAGE_PIXELS`,
-  `ImageNotice`, `SvgFeature` and the typed `bqr.image.Error` messages are
-  bqr additions or limits.
+  `ImageNotice`, `SvgFeature`, `PlainOptions`, `plain_png`, `plain_pixmap` and the
+  typed `bqr.image.Error` messages are bqr additions or limits.
 - Local image hrefs are never opened; pass bytes with `Options.image_bytes` or
   `with_image_file`. fast_qr's usvg may read local paths.
 - JPEG rounding differs from fast_qr's zune-jpeg; CMYK JPEGs reproduce fast_qr's

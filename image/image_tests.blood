@@ -224,14 +224,14 @@ test "golden pixels: exact fast_qr outputs for every shape, scale, margin, color
     let v2: bqr.QrCode = match t_qr(b"hello world!", .M, .V02) { .Some(v) => v, .None => { assert false; return } }
     let v1: bqr.QrCode = match t_qr(b"fast_qr bench", .M, .V01) { .Some(v) => v, .None => { assert false; return } }
 
-    t_golden_png(v3, bqr.SvgOptions.default(), .None, .None, 37u64, 37u64, 16532150991631524281u64, 265u64, 3u8, false)
-    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .None, .None, 29u64, 29u64, 8337324656877665209u64, 231u64, 3u8, false)
-    t_golden_png(v3, bqr.SvgOptions.default(), .Some(100u64), .None, 100u64, 100u64, 473613766555279164u64, 416u64, 3u8, false)
-    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .Some(57u64), .None, 57u64, 57u64, 8689024983613564240u64, 348u64, 3u8, false)
-    t_golden_png(v10, bqr.SvgOptions.default(), .None, .None, 65u64, 65u64, 11075809622511298857u64, 647u64, 3u8, false)
-    t_golden_png(v40, bqr.SvgOptions.default(), .None, .None, 185u64, 185u64, 7542020155811174857u64, 3407u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default(), .None, .None, 37u64, 37u64, 16532150991631524281u64, 243u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .None, .None, 29u64, 29u64, 8337324656877665209u64, 230u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default(), .Some(100u64), .None, 100u64, 100u64, 473613766555279164u64, 365u64, 3u8, false)
+    t_golden_png(v3, bqr.SvgOptions.default().with_margin(0u64), .Some(57u64), .None, 57u64, 57u64, 8689024983613564240u64, 321u64, 3u8, false)
+    t_golden_png(v10, bqr.SvgOptions.default(), .None, .None, 65u64, 65u64, 11075809622511298857u64, 616u64, 3u8, false)
+    t_golden_png(v40, bqr.SvgOptions.default(), .None, .None, 185u64, 185u64, 7542020155811174857u64, 3293u64, 3u8, false)
 
-    t_golden_png(v3, bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#abcdef")).with_background_color(bqr.Color.from_owned("#11223380")), .None, .None, 37u64, 37u64, 13223879424251462305u64, 279u64, 3u8, true)
+    t_golden_png(v3, bqr.SvgOptions.default().with_module_color(bqr.Color.from_owned("#abcdef")).with_background_color(bqr.Color.from_owned("#11223380")), .None, .None, 37u64, 37u64, 13223879424251462305u64, 257u64, 3u8, true)
     t_golden_png(v3, bqr.SvgOptions.default().with_shape_color(.Square, bqr.Color.from_owned("#ff000080")).with_background_color(bqr.Color.from_owned("#010203")), .None, .None, 37u64, 37u64, 3187575222668284580u64, 555u64, 2u8, false)
 
     t_golden_png(v3, bqr.SvgOptions.default().with_shape(.Square).with_shape(.Circle), .None, .None, 37u64, 37u64, 16532150991631524281u64, 532u64, 2u8, false)
