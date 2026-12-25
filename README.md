@@ -71,9 +71,9 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 
 | | bqr |
 |---|---|
-| Encoding | 22 to 46 times faster |
-| Drawing SVG / PNG | 5 / 36 times faster |
-| Peak memory, large PNG | 3.1 MiB, fast_qr 10 MiB |
+| Encoding | 22 to 47 times faster |
+| Drawing SVG / PNG | 5 / 37 times faster |
+| Peak memory, large PNG | 2.4 MiB, fast_qr 9.5 MiB |
 | Smallest program | 134 kB, fast_qr 361 kB |
 | PNG files | 2.8 to 43 times smaller, same pixels |
 | SVG files | identical |
