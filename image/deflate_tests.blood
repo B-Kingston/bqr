@@ -158,7 +158,7 @@ test "PNG: rows of whole modules equal rows drawn run by run" {
             let row: u64 = if margin > 0 { 1 } else { 0 }
             for y in 0..q.size() {
                 let want: Vec<u8> = Vec.filled(rows.stride, 0)
-                dark_runs(q, y, { a, b => set_bits(mut want.view_of_mut(), 1, margin + a, margin + b) })
+                dark_runs(row_words(q, y), { a, b => set_bits(mut want.view_of_mut(), 1, margin + a, margin + b) })
                 assert rows.bytes.view_of()[(row + y) * rows.stride..(row + y + 1) * rows.stride] == want.view_of()
             }
         }

@@ -401,13 +401,19 @@ priv fn module_edges(n: u64, margin: u64, factor: f32, limit: u64) -> [u64; 178]
     edges
 }
 
-/// Calls `f` with the start and end of each run of dark modules in row `y`.
+// Read before the closure: Blood 0.0.23 otherwise copies the whole QrCode (4 KB) for each row.
 @inline
-priv fn dark_runs(q: bqr.QrCode, y: u64, f: |u64, u64| -> ()) {
+priv fn row_words(q: bqr.QrCode, y: u64) -> [u64; 3] {
+    [q.row_word(y, 0), q.row_word(y, 1), q.row_word(y, 2)]
+}
+
+/// Calls `f` with the start and end of each run of dark modules in one row of words.
+@inline
+priv fn dark_runs(words: [u64; 3], f: |u64, u64| -> ()) {
     let start: u64 = 0
     let dark: u64 = 0
     for wi in 0..bqr.ROW_WORDS {
-        let word: u64 = q.row_word(y, wi)
+        let word: u64 = words[wi]
         // Set where a module differs from the one before it.
         let turns: u64 = word ^ (word << 1 | dark)
         while turns != 0 {
@@ -448,7 +454,7 @@ priv fn render_square(q: bqr.QrCode, margin: u64, d: Dims, bg: Rgba, fg: Rgba) -
     for y in 0..n {
         if edges[y] == edges[y + 1] { continue }
         let done: u64 = 0
-        dark_runs(q, y, { a, b =>
+        dark_runs(row_words(q, y), { a, b =>
             spill_pixels(mut row, done, edges[a], light)
             spill_pixels(mut row, edges[a], edges[b], dark)
             done = edges[b]
@@ -646,7 +652,7 @@ priv fn palette_rows(q: bqr.QrCode, margin: u64, d: Dims, has_fg: bool) -> Repea
         if d.factor == 1.0 {
             set_modules(mut rows.bytes.view_of_mut(), at, q, y, margin)
         } else {
-            dark_runs(q, y, { a, b => set_bits(mut rows.bytes.view_of_mut(), at, edges[a], edges[b]) })
+            dark_runs(row_words(q, y), { a, b => set_bits(mut rows.bytes.view_of_mut(), at, edges[a], edges[b]) })
         }
         rows.counts.push(edges[y + 1] - edges[y])
     }

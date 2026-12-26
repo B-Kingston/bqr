@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Small pixmaps draw as fast as before under Blood 0.0.23, which copied the whole `QrCode` for each row (up to 1.6x slower).
+- Requires Blood 0.0.23. CI now uses the v0.0.23 setup action, and the CI bandage build upgrades the bandage manifest pin.
+- Test-only cleanup: the scanner helper drops its unused `std.test.Asserts` need, and `bqr.TestRng` is listed as affine in `blood-lint.json` so the test RNG stays move-only.
+
 ## [0.2.0] - 2026-12-25
 
 - **Breaking:** `bqr.image.Options.default()` leaves out the picture decoders. `with_svg`, `with_image_bytes`, `with_image_file` and an `Options { .. }` literal still include them. If you set `o.svg` or `o.svg.image` on `Options.default()` directly, a logo now fails with `Error.NoPainter`: use `with_svg`, or set `o.painter = bqr.image.all_pictures()`.
