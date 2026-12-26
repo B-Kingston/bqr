@@ -71,14 +71,14 @@ pub fn main() -> u8 needs { std.sys.Fs } {
 
 | | bqr |
 |---|---|
-| Encoding | 22 to 47 times faster |
+| Encoding | 22 to 46 times faster |
 | Drawing SVG / PNG | 5 / 37 times faster |
-| Peak memory, large PNG | 2.4 MiB, fast_qr 9.5 MiB |
-| Smallest program | 134 kB, fast_qr 361 kB |
+| Peak memory, large PNG | 2.3 MiB, fast_qr 9.9 MiB |
+| Smallest program | 135 kB, fast_qr 361 kB |
 | PNG files | 2.8 to 43 times smaller, same pixels |
 | SVG files | identical |
 
-Measured with 0.2.0 on an Intel i5-10500T.
+Measured with 0.2.0 plus the unreleased changes, on Blood 0.0.23 and an Intel i5-10500T.
 
 ## Options
 | Where | Option | Default | Meaning |
