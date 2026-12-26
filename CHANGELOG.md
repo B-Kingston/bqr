@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1] - 2026-12-26
 
 - Small pixmaps draw as fast as before under Blood 0.0.23, which copied the whole `QrCode` for each row (up to 1.6x slower).
 - Requires Blood 0.0.23. CI now uses the v0.0.23 setup action, and the CI bandage build upgrades the bandage manifest pin.
