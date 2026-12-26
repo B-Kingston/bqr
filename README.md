@@ -6,7 +6,7 @@ bqr is a QR code encoder and terminal, SVG and PNG renderer for the Blood progra
 
 Documentation: [blood-qr.org](https://blood-qr.org/). For coding agents: [llms.txt](https://blood-qr.org/llms.txt).
 
-Requires Blood 0.0.22.
+Requires Blood 0.0.23.
 
 MIT; ported code is credited in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 

@@ -1,6 +1,6 @@
 # bqr: API, limits and change rules
 
-bqr is a QR code encoder and renderer for Blood 0.0.22, matching the Rust crate
+bqr is a QR code encoder and renderer for Blood 0.0.23, matching the Rust crate
 `fast_qr` 0.15.0. This file is the reference for callers and for changes.
 
 ## Install and first use

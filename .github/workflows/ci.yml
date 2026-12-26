@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # anveld-dev/bandage MIT, built from source with Blood 0.0.22.
+  # anveld-dev/bandage MIT, built from source with Blood 0.0.23.
   BANDAGE_COMMIT: 2ebdeb69a04d80cc66ac1bede258b6f5dc120fa0
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
       - name: Install Clang, lld and a QR code scanner
         run: |
           set -euo pipefail
@@ -57,7 +57,7 @@ jobs:
           git init -q "$src"
           git -C "$src" fetch -q --depth 1 https://github.com/anveld-dev/bandage.git "$BANDAGE_COMMIT"
           git -C "$src" checkout -q FETCH_HEAD
-          sed -i.bak 's/toolchain: "0.0.20"/toolchain: "0.0.22"/' "$src/package.blood"
+          sed -i.bak 's/toolchain: "0.0.20"/toolchain: "0.0.23"/' "$src/package.blood"
           (
             cd "$src"
             blood pkg update
@@ -78,7 +78,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
       - name: Install Clang and lld
         run: |
           set -euo pipefail
@@ -97,7 +97,7 @@ jobs:
           RUN: ${{ github.run_number }}
         run: blood test --release -k "random:" --seeds "$((RUN * 1000)):400"
 
-  # Linux arm64 is omitted: the Blood v0.0.22 release has a linux-arm64 archive, but
+  # Linux arm64 is omitted: the Blood v0.0.23 release has a linux-arm64 archive, but
   # setup-blood accepts only Linux x86_64 and macOS arm64, so it would need a manual install.
   test-macos:
     name: macOS arm64
@@ -108,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
       - name: Check, lint and test
         run: |
           set -euo pipefail

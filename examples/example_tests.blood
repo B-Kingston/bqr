@@ -2,7 +2,7 @@ namespace app.tests
 
 /// Whether zbarimg, which shares no code with bqr, reads the example address from a picture;
 /// None when it is not installed. CI installs it.
-fn scan(png: Vec<u8>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+fn scan(png: Vec<u8>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let exe = match std.sys.which("zbarimg", .BinaryOnly) {
         .Some(found) => found,
         .None => return .None,

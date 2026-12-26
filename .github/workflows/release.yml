@@ -61,7 +61,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
       - name: Install Clang, lld and a QR code scanner
         run: |
           set -euo pipefail
